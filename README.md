@@ -17,6 +17,13 @@ skills directory your AI tool loads.
 | [`game-ideas`](skills/game-ideas/SKILL.md) | Find and pick a game concept; one-page brief |
 | [`web-launch-checklist`](skills/web-launch-checklist/SKILL.md) | Pre-release checklist for web games |
 | [`asset-audit`](skills/asset-audit/SKILL.md) | Audit assets for size, format, naming, unused files and credits |
+| [`ai5-platform-ready`](skills/ai5-platform-ready/SKILL.md) | Make a web game ready for AI Game5: file rules, SDK, leaderboard, cloud save, language |
+| [`web-game-starter`](skills/web-game-starter/SKILL.md) | A new HTML5 game skeleton: fixed-step loop, sharp canvas, scenes, input, audio unlock, clean restart |
+| [`web-game-verify`](skills/web-game-verify/SKILL.md) | Prove a web game works in a real browser: screenshots, blank-canvas test, smoke bot, report |
+| [`mobile-touch-controls`](skills/mobile-touch-controls/SKILL.md) | Touch controls that feel native: schemes by genre, multi-touch, no scroll or zoom, iOS audio |
+| [`first-minute-onboarding`](skills/first-minute-onboarding/SKILL.md) | Measure and fix the first 60 seconds: first input, first success, fast restart |
+| [`game-accessibility`](skills/game-accessibility/SKILL.md) | Practical accessibility ranked by impact: flashing, colour, text, remapping, captions, assists |
+| [`free-game-assets`](skills/free-game-assets/SKILL.md) | Art and sound with no API keys: code-drawn sprites, Web Audio effects, free packs and licences |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
