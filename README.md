@@ -27,6 +27,8 @@ skills directory your AI tool loads.
 | [`web-game-save`](skills/web-game-save/SKILL.md) | Saves that survive updates, corruption, full storage and two open tabs; merge rules for cloud saves |
 | [`web-game-performance`](skills/web-game-performance/SKILL.md) | Measure, name the bottleneck, fix it: frame probe, baked sprites, spatial grid, pooling, quality step-down |
 | [`game-code-cleanup`](skills/game-code-cleanup/SKILL.md) | Split a one-file game into modules and prove, frame by frame, that it still plays the same |
+| [`daily-challenge`](skills/daily-challenge/SKILL.md) | Same level for everyone each day, no server: day boundary, seeds, attempts, streaks, a 60-day check |
+| [`game-store-art`](skills/game-store-art/SKILL.md) | Cover, screenshots and a clip made from the game itself, tested at thumbnail size |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
