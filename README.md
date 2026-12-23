@@ -29,6 +29,8 @@ skills directory your AI tool loads.
 | [`game-code-cleanup`](skills/game-code-cleanup/SKILL.md) | Split a one-file game into modules and prove, frame by frame, that it still plays the same |
 | [`daily-challenge`](skills/daily-challenge/SKILL.md) | Same level for everyone each day, no server: day boundary, seeds, attempts, streaks, a 60-day check |
 | [`game-store-art`](skills/game-store-art/SKILL.md) | Cover, screenshots and a clip made from the game itself, tested at thumbnail size |
+| [`computer-opponent`](skills/computer-opponent/SKILL.md) | A computer player for board, card and dice games: search, fair levels, no peeking, measured by tournament |
+| [`puzzle-level-maker`](skills/puzzle-level-maker/SKILL.md) | Puzzle levels that are proved solvable, free of copies and sorted by measured difficulty |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
