@@ -24,6 +24,9 @@ skills directory your AI tool loads.
 | [`first-minute-onboarding`](skills/first-minute-onboarding/SKILL.md) | Measure and fix the first 60 seconds: first input, first success, fast restart |
 | [`game-accessibility`](skills/game-accessibility/SKILL.md) | Practical accessibility ranked by impact: flashing, colour, text, remapping, captions, assists |
 | [`free-game-assets`](skills/free-game-assets/SKILL.md) | Art and sound with no API keys: code-drawn sprites, Web Audio effects, free packs and licences |
+| [`web-game-save`](skills/web-game-save/SKILL.md) | Saves that survive updates, corruption, full storage and two open tabs; merge rules for cloud saves |
+| [`web-game-performance`](skills/web-game-performance/SKILL.md) | Measure, name the bottleneck, fix it: frame probe, baked sprites, spatial grid, pooling, quality step-down |
+| [`game-code-cleanup`](skills/game-code-cleanup/SKILL.md) | Split a one-file game into modules and prove, frame by frame, that it still plays the same |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
