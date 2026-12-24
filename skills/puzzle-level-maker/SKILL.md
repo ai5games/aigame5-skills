@@ -1,6 +1,6 @@
 ---
 name: puzzle-level-maker
-description: Generates and checks puzzle levels for a browser game so that every level can be solved, none is a copy and they get harder in a sensible order. Covers a solver for move puzzles (sorting, sliding, pushing, merging), a one-solution check for logic puzzles (number and picture grids), three ways to generate, difficulty measured from the solver instead of guessed, duplicate detection, hints and a pack built ahead of time. Use for "make 100 levels", "some levels are impossible", "the difficulty jumps around" or an endless mode. Not for inventing a puzzle idea (`game-ideas`) or for maps in action games.
+description: Generates and checks puzzle levels for a browser game so that every level can be solved, none is a copy and they get harder in a sensible order. Covers a solver for move puzzles (sorting, sliding, pushing, merging), a one-solution check for logic puzzles (number and picture grids), a way to handle big tile-matching boards, four ways to generate, difficulty measured from the solver instead of guessed, duplicate detection, hints and a pack built ahead of time. Use for "make 100 levels", "some levels are impossible", "the difficulty jumps around" or an endless mode. Not for inventing a puzzle idea (`game-ideas`) or for maps in action games.
 ---
 
 # Puzzle level maker
@@ -72,7 +72,7 @@ export function measure(rules, start, { maxStates = 100000 } = {}) {
 
 - `key` decides the speed. Leave out what does not matter: sort interchangeable tubes or boxes,
   so that equal positions get equal text.
-- "Gave up" is not "impossible". Reject such a level or make it smaller; never publish it as fine.
+- "Gave up" is not "impossible". Reject such a level, make it smaller or use step 2c; never publish it as fine.
 - Moves that cannot matter (pouring a finished colour into an empty tube) can be left out
   of `moves` for the solver, but not if they are the only legal ones in the game.
 
@@ -129,6 +129,41 @@ misses second solutions.
 `guesses: 0` means one simple rule solves the whole puzzle: easy. People should never have to
 guess, so list the techniques the game teaches and keep levels that those techniques solve.
 
+## Step 2c: boards too big to search completely
+
+Tile-matching games with 100 or more pieces have more positions than any computer can visit: `solve`
+and `measure` give up on every level. Three things replace them: a search that keeps only the most
+promising positions, a bot that plays many games, and a deal built along its own solution (step 3).
+
+```js
+// big.js: for boards with too many positions to look at all of them. rules also has cost(s): a guess, lower is closer to the goal.
+export function findWay(rules, start, { width = 200, maxSteps = 2000 } = {}) {      // finds a way, not the shortest one
+  let layer = [{ s: start, from: null, move: null }], states = 1;
+  for (let step = 0; step <= maxSteps && layer.length; step++) {
+    const seen = new Set(), next = [];
+    for (const node of layer) {
+      if (rules.done(node.s)) { const path = []; for (let n = node; n.from; n = n.from) path.push(n.move); return { status: "solved", path: path.reverse(), states }; }
+      for (const move of rules.moves(node.s)) { const s = rules.play(node.s, move), k = rules.key(s); if (!seen.has(k)) { seen.add(k); next.push({ s, from: node, move, cost: rules.cost(s) }); } }
+    }
+    states += next.length; layer = next.sort((a, b) => a.cost - b.cost).slice(0, width);   // only the most promising go on
+  }
+  return { status: "gave up", states };                                             // never "impossible": the way may be among those left out
+}
+// How often a playing bot wins. bot(s, moves, rng) -> move
+export function winRate(rules, start, bot, games, rng, maxTurns = 5000) {
+  let wins = 0;
+  for (let g = 0; g < games; g++) { let s = start, m, t = 0; while (!rules.done(s) && t++ < maxTurns && (m = rules.moves(s)).length) s = rules.play(s, bot(s, m, rng)); if (rules.done(s)) wins++; }
+  return wins / games;
+}
+```
+
+- `cost` is a few lines. For a game where three equal tiles clear from a basket of 7: 2 points per tile in
+  the basket, less for a pair, plus how deep the missing partners are buried. Try it on 20 levels and
+  raise `width` until the number of solved levels stops growing.
+- When `findWay` gives up, nothing is proven either way: reject the level, but do not call it impossible.
+- Two bots tell more than one. **Casual** takes the obvious move and picks at random otherwise; **careful** tries each
+  move and takes the lowest `cost`. If careful rarely wins, the level is luck. If casual always wins, it is a warm-up.
+
 ## Step 3: generate
 
 | Way | How | Good for |
@@ -136,6 +171,40 @@ guess, so list the techniques the game teaches and keep levels that those techni
 | **Random, then check** | Shuffle the pieces, run `solve` | Sorting, small boards. Most candidates pass |
 | **Backwards** | Start at the goal, make random reverse moves | Pushing, sliding. Always solvable, often shorter than it looks: measure anyway |
 | **Carve** | Finished grid, remove clues | Logic puzzles |
+| **Along a way out** | Clear the empty layout, hand out pictures on the way | Tile matching, mahjong-like boards |
+
+**Along a way out.** For tile games, do not shuffle and hope. Take the empty layout, clear it in a random
+order, and hand out the pictures in that order so that the basket never overflows. Every deal can then be won, and `way`
+is the proof: play it through the game's own rules.
+
+```js
+// deal.js: clears a tile board in a random order and hands out the pictures on the way, so that a way out exists.
+// free(gone) -> tiles that can be taken; gone[i] is true for taken tiles. pictures: one entry per set of 3.
+export function dealAlongWay({ count, free, pictures, basket = 7, rng }) {
+  if (pictures.length * 3 !== count) throw new Error("needs one picture for every 3 tiles");
+  const gone = Array(count).fill(false), picture = Array(count).fill(null), way = [], left = new Map(), held = new Map(), any = (l) => l[Math.floor(rng() * l.length)];
+  for (const p of pictures) left.set(p, (left.get(p) || 0) + 3);
+  for (let i = 0; i < count; i++) {
+    const tiles = free(gone); if (!tiles.length) throw new Error("no free tile: check the layout");
+    const n = [...held.values()].reduce((a, b) => a + b, 0), pair = [...held].filter(([, k]) => k === 2).map(([p]) => p), fresh = [...left.keys()].filter((p) => left.get(p) && !held.has(p));
+    const mayStart = fresh.length && (n + 1 < basket - 1 || (n + 1 === basket - 1 && pair.length)), mayWait = n + 1 < basket;   // always keep room to finish a set
+    const p = !held.size || (mayStart && rng() < 0.5) ? any(fresh) : any(mayWait ? [...held.keys()] : pair);
+    const t = any(tiles); gone[t] = true; picture[t] = p; way.push(t); left.set(p, left.get(p) - 1);
+    const k = (held.get(p) || 0) + 1; if (k === 3) held.delete(p); else held.set(p, k);
+  }
+  return { picture, way };
+}
+```
+
+Measured on a real game (105 to 240 tiles, basket of 7), average of 8 deals per level:
+
+| Deal | Careful bot wins, levels 1 to 6 | Casual bot wins |
+|---|---|---|
+| Shuffled, 20 to 40 pictures (the original) | 50, 10, 10, 6, 0, 8% | 26, 0, 0, 1, 0, 0% |
+| Along a way out, same pictures | 94, 73, 58, 65, 79, 71% | 43, 27, 16, 17, 10, 8% |
+| Along a way out, 12 pictures | 98, 96, 100, 96, 92, 98% | 64, 67, 73, 73, 57, 78% |
+
+**The number of different pictures sets the difficulty**, far more than the number of tiles or layers.
 
 Every generator takes a seeded `rng`, so a level can be made again from its number:
 
@@ -147,7 +216,7 @@ export function makePack({ make, rate, sameAs, count, tries = count * 20, seed =
   const seen = new Set(), pool = [], rejected = { impossible: 0, "gave up": 0, copy: 0 };
   for (let i = 0; i < tries; i++) {
     const level = make(seeded(seed * 1000003 + i), i), k = sameAs(level); if (seen.has(k)) { rejected.copy++; continue; } seen.add(k);
-    const r = rate(level); if (r.status !== "solved") { rejected[r.status]++; continue; }
+    const r = rate(level); if (r.status !== "solved") { rejected[r.status] = (rejected[r.status] || 0) + 1; continue; }   // own reasons, such as "too hard", are counted too
     pool.push({ level, ...r, seed: seed * 1000003 + i });
   }
   if (pool.length < count) throw new Error(`only ${pool.length} good levels in ${tries} tries`);
@@ -174,6 +243,10 @@ rotations and mirror images that the rules treat as equal.
 | `traps` | Share of positions from which the level is lost | Frustration, unless undo is free |
 | `guesses` (logic) | Places where the simple rule is not enough | Needs a new technique |
 
+For big boards `score` is `1 - winRate(casual)`. Give each level a band, such as 70 to 90% for the first and
+15 to 30% for the last, and let `rate` return `{ status: "too hard" }` or `"too easy"` outside it.
+A time limit is difficulty as well: divide it by the number of moves. Under 2 seconds per move is a race, not a puzzle.
+
 The formula is a guess until people have played. Let 5 people play 10 levels, note time and
 restarts, and compare the order. Where they disagree, people are right: change the weights.
 
@@ -189,18 +262,20 @@ generator cannot change a level someone is playing. For endless mode generate th
 worker while the current one is played, with a finished pack as the fallback.
 
 **Hints:** run `solve` from the player's current position and show the first move. If it says
-"impossible", say that this position is lost and offer undo. That is more useful than a hint.
+"impossible", say that this position is lost and offer undo. That is more useful than a hint. `findWay` can only say
+"no hint found", never "lost".
 
 **Stars or par:** the shortest solution is par. Three stars at par + 20%, not at exactly par.
 
 ## Verification
 
-1. **Solver is right:** three levels solved by hand, one that is known to be impossible, one already solved (0 moves).
-2. **Replay:** play every stored solution through the **game's own** rules. Each one ends in the win screen's condition.
-3. **All levels:** 0 impossible, 0 "gave up", 0 copies, and for logic puzzles exactly 1 solution each.
-4. **Same seed, same level,** twice in a row.
-5. **Curve:** print the scores in order. Rising overall, with the breathers visible.
-6. **Look at 10 levels** in the game, from start, middle and end. Play three to the end.
+1. **Layout does not depend on the screen.** Store rows, columns and layers, not pixels measured from the page: otherwise a phone gets another puzzle than the one that was checked. Open the biggest level at 360 pixels wide and count the pieces outside the board: one piece nobody can reach makes a proven level impossible. Shrink the whole board instead of cutting it off.
+2. **Solver is right:** three levels solved by hand, one that is known to be impossible, one already solved (0 moves).
+3. **Replay:** play every stored solution through the **game's own** rules. Each one ends in the win screen's condition.
+4. **All levels:** 0 impossible, 0 "gave up", 0 copies, and for logic puzzles exactly 1 solution each.
+5. **Same seed, same level,** twice in a row.
+6. **Curve:** print the scores in order. Rising overall, with the breathers visible.
+7. **Look at 10 levels** in the game, from start, middle and end. Play three to the end.
 
 ## Output format
 

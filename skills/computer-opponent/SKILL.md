@@ -24,7 +24,7 @@ player, or word and trivia games, where a difficulty is a chance to know the ans
 | Two players, no luck, nothing hidden | `lookAhead` | Connect four, checkers, reversi, gomoku on a small board |
 | Luck, hidden cards, or more than two players | `playouts` | Card games, dice games, Ludo, dominoes |
 | Two open players, but no idea how to judge a position | `playouts` | New or unusual rules |
-| Very simple game | List all moves, score each with 3 to 5 rules, take the best | Match-and-collect games |
+| A few plain rules already play well | Write them as `quick`, set `simple: true`; levels differ in what they remember | Memory (pairs), match-and-collect games |
 
 Do not call a language model for moves: it is slow, costs money per turn, and plays illegal moves.
 
@@ -42,6 +42,9 @@ real game use the same functions.
 | `result(s)` | `null`, or one number per player: 1 win, 0.5 draw, 0 loss |
 | `estimate(s, me)` | `lookAhead` only: a guess from 0.05 to 0.95 how well `me` stands |
 | `deal(s, me, rng)` | Hidden cards only: a copy where everything `me` cannot see is dealt again at random |
+| `sees(s)` | Only when a move turns up something unknown in the middle of a turn: short text for what is now visible, such as the first card in a memory game |
+| `quick(s, legal, rng)` | A cheap, sensible move from a few rules. Speeds up `playouts`, or is the whole player with `simple: true` |
+| `forget(s, memory, rng)` | Games of remembering: a copy where each shown card is still known with chance `memory` |
 
 States and moves are plain data (numbers, strings, arrays, objects), so that they can be sent to a worker.
 
@@ -97,17 +100,20 @@ export function lookAhead(game, state, { depth = 6, timeMs = 1500, now = () => p
 
 export function playouts(game, state, { count = 2000, timeMs = 1500, rng = Math.random, explore = 0.7, maxTurns = 300, now = () => performance.now() } = {}) {
   const me = game.turn(state), stopAt = now() + timeMs, id = (m) => (typeof m === "object" ? JSON.stringify(m) : m);
-  const root = { kids: new Map() }, any = (l) => l[Math.floor(rng() * l.length)];
+  const root = { n: 0, kids: new Map() }, any = (l) => l[Math.floor(rng() * l.length)];
   for (let i = 0; i < count && (i < 50 || (i & 15) || now() < stopAt); i++) {
     let s = game.deal ? game.deal(state, me, rng) : state, node = root, end; const path = [];
     while (!(end = game.result(s))) {                                               // walk down the tree of known moves
       const by = game.turn(s), legal = game.moves(s), fresh = legal.filter((m) => !node.kids.has(id(m)));
+      const known = legal.length - fresh.length, wide = node === root || !game.quick || !known || known <= Math.sqrt(node.n); node.n++;   // below the root: sensible moves first, others little by little
       let next = null;
       for (const m of legal) { const k = node.kids.get(id(m)); if (k) k.seen++; }
-      if (fresh.length) { const move = any(fresh); next = { move, by, n: 0, sum: 0, seen: 1, kids: new Map() }; node.kids.set(id(move), next); }
-      else { let top = -1; for (const m of legal) { const k = node.kids.get(id(m)), u = k.sum / k.n + explore * Math.sqrt(Math.log(k.seen) / k.n); if (u > top) { top = u; next = k; } } }
-      s = game.play(s, next.move, rng); path.push(next); node = next;
-      if (fresh.length) break;
+      if (fresh.length && wide) { const hint = node !== root && game.quick ? game.quick(s, legal, rng) : null, move = hint !== null && !node.kids.has(id(hint)) ? hint : any(fresh); next = { move, by, n: 0, sum: 0, seen: 1, after: new Map() }; node.kids.set(id(move), next); }
+      else { let top = -1; for (const m of legal) { const k = node.kids.get(id(m)); if (!k) continue; const u = k.sum / k.n + explore * Math.sqrt(Math.log(k.seen) / k.n); if (u > top) { top = u; next = k; } } }
+      s = game.play(s, next.move, rng); path.push(next);
+      const shown = game.turn(s) + "|" + (game.sees ? game.sees(s) : "");           // the same move can turn up another card, or give the turn to another player
+      node = next.after.get(shown); if (!node) next.after.set(shown, node = { n: 0, kids: new Map() });
+      if (next.n === 0) break;
     }
     for (let t = 0; !(end = game.result(s)) && t < maxTurns; t++) { const legal = game.moves(s); s = game.play(s, game.quick ? game.quick(s, legal, rng) : any(legal), rng); }
     for (const k of path) { k.n++; k.sum += end ? end[k.by] : 0.5; }
@@ -116,8 +122,14 @@ export function playouts(game, state, { count = 2000, timeMs = 1500, rng = Math.
 }
 ```
 
-`playouts` with purely random play is weak in games where most moves are silly. Add
-`quick(s, legal, rng)`: one cheap rule, such as "take a win, otherwise random".
+`playouts` with purely random play is weak in games where most moves are silly. Add `quick`:
+one cheap rule, such as "take a win, otherwise random".
+
+**Do not search when a rule will do.** With 16 cards and a new shuffle in every playout, a search
+sees each position too rarely to learn from it. In a memory game with 8 pairs, 600 playouts per move did no
+better than the plain rule "take a known pair, otherwise turn a new card" (45% of 400 games, plus or minus 5)
+and took hundreds of times longer. So write `quick` first and let the search play against it in the
+arena. If it does not win clearly, set `simple: true` and drop the search.
 
 ## Step 3: levels that lose like a person
 
@@ -129,10 +141,10 @@ how far it sees, and let it choose among moves that are **nearly** as good.
 import { lookAhead, playouts } from "./search.js";
 // depth / count: how far it sees. slack: the most it may give away in one move. spread: how evenly it picks among those.
 export const LEVELS = {
-  easy: { depth: 1, count: 30, slack: 0.25, spread: 0.12 },
-  normal: { depth: 2, count: 120, slack: 0.12, spread: 0.06 },
-  hard: { depth: 3, count: 600, slack: 0.05, spread: 0.02 },
-  expert: { depth: 6, count: 4000, slack: 0, spread: 0 },
+  easy: { depth: 1, count: 30, slack: 0.25, spread: 0.12, memory: 0.3 },
+  normal: { depth: 2, count: 120, slack: 0.12, spread: 0.06, memory: 0.55 },
+  hard: { depth: 3, count: 600, slack: 0.05, spread: 0.02, memory: 0.8 },
+  expert: { depth: 6, count: 4000, slack: 0, spread: 0, memory: 1 },
 };
 export function choose(list, { slack, spread }, rng = Math.random) {
   const best = list[0].score, near = list.filter((x) => best - x.score <= slack + 1e-9 && (x.visits === undefined || x.visits >= list[0].visits * 0.05));
@@ -141,8 +153,11 @@ export function choose(list, { slack, spread }, rng = Math.random) {
   for (let i = 0; i < near.length; i++) if ((r -= weight[i]) <= 0) return near[i].move;
   return near[0].move;
 }
-export const think = (game, state, level, rng = Math.random) =>
-  choose(game.estimate ? lookAhead(game, state, level) : playouts(game, state, { ...level, rng }), level, rng);
+export const think = (game, state, level, rng = Math.random) => {
+  const s = game.forget ? game.forget(state, level.memory, rng) : state;           // what this level still remembers
+  if (game.simple) return game.quick(s, game.moves(s), rng);                       // one good rule is enough: see "Pick the method"
+  return choose(game.estimate ? lookAhead(game, s, level) : playouts(game, s, { ...level, rng }), level, rng);
+};
 ```
 
 - Set a level by `depth` or `count`, not by time: otherwise Hard is weaker on a cheap phone.
@@ -150,6 +165,9 @@ export const think = (game, state, level, rng = Math.random) =>
 - `slack` keeps the mistakes believable: Easy misses a threat, but it never hands over half the game in one move.
 - Easy should lose to a new player in most games. Start the first match on Easy or Normal and
   offer the next level after two wins. Do not quietly change the level in the middle of a game.
+- **Memory games:** seeing further means nothing there; people differ in what they still remember. Keep a
+  list `seen` of shown cards in the state, let `forget` drop some of it (never the card that is face up now),
+  and let `quick` use only what is left. `memory` in `LEVELS` does the rest.
 - Personality comes from `estimate`: value attack higher for one character, safety for another.
 
 ## Step 4: think without freezing
@@ -183,12 +201,16 @@ export function createOpponent(url = new URL("./ai.worker.js", import.meta.url),
 - Call `cancel()` on undo, restart and leaving the screen. Otherwise an old answer lands in a new game.
 - The pause of about half a second is wanted: an instant answer feels like a machine. Add a way to skip it.
 - Play the move through the same function as the player's move, with the same animation and legality check.
+- The same side may move again (a pair found, a double six): ask `turn` after every move instead of
+  switching sides yourself, and ask the bot again if it is still its turn.
+- What the bot turns over is information for the player too. Leave it visible for about a second.
 
 ## Fair play
 
 - With hidden cards the bot gets the full state, so `deal` is what keeps it honest. It must
   deal again **everything** `me` cannot see: hands, face-down cards and the order of the deck.
   Keep what is known (cards already shown, a suit a player could not follow).
+- Keep hidden values out of the page as well: a card's picture in a `data-` attribute can be read by anyone who opens the browser tools. Write it when the card is turned.
 - Players will still say it cheats. Shuffle once at the start, never adjust luck to help
   or hurt, and offer a replay or a list of moves if the game has room.
 
@@ -223,6 +245,9 @@ step from "does not see threats" to "sees them" is always large. Too small a gap
 **Games with much luck** hardly separate levels: in a card game of only five tricks the same settings
 gave 55% for Normal against Easy and 50% for Hard against Normal. Offer two levels there, or
 play to a total over several rounds, instead of four names that mean the same.
+
+Remembering separates levels well. Memory game, 8 pairs, 1000 games each: Easy beats random moves 93%, Normal
+beats Easy 79%, Hard beats Normal 77%, Expert beats Hard 75%.
 
 ## Verification
 
