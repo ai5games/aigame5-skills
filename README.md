@@ -35,6 +35,8 @@ skills directory your AI tool loads.
 | [`word-game-maker`](skills/word-game-maker/SKILL.md) | Word lists, letters in other languages, guess colouring, letter grids with enough words, typing |
 | [`idle-game-maker`](skills/idle-game-maker/SKILL.md) | Idle and clicker games: exact offline income, bulk prices, readable big numbers, prestige, a simulated player that checks the pace |
 | [`level-editor-and-share`](skills/level-editor-and-share/SKILL.md) | A tile level editor, and levels shared as a short code or link without a server |
+| [`quiz-game-maker`](skills/quiz-game-maker/SKILL.md) | Quiz and trivia games: fact checks, questions that cannot be guessed from their wording, typed answers, finding wrong keys |
+| [`web-game-music`](skills/web-game-music/SKILL.md) | Music for browser games: loops without a gap, changes on the bar, layers, phones and hidden tabs, tunes made by code |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
