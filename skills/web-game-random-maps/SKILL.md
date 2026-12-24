@@ -96,25 +96,26 @@ export const round = (map, i) => { let n = 0; for (const d of [-map.w - 1, -map.
 ```js
 // place.js: returns null if this map does not suit. The caller then takes the next one.
 import { walk, way, round } from "./walk.js";
-export function place(map, rng, { locks = 1, enemies = 6, loot = 4, safe = 8, length = 25 } = {}) {
-  const floor = []; map.cells.forEach((c, i) => { if (c === 1) floor.push(i); }); if (floor.length < 60) return null;
+export function place(map, rng, { locks = 1, enemies = 6, loot = 4, safe = 8, fight = true, length = (map.w + map.h) * 0.3 } = {}) {
+  const floor = []; map.cells.forEach((c, i) => { if (c === 1) floor.push(i); }); if (floor.length < map.w * map.h * 0.04) return null;
   const roomy = floor.filter((i) => round(map, i) === 8); if (roomy.length < 2) return null; const end = (i) => { const { dist } = walk(map, i); return roomy.reduce((a, b) => (dist[b] > dist[a] ? b : a)); }, start = end(rng.pick(roomy)), exit = end(start), path = way(map, start, exit); if (!path || path.length < length) return null;      // the two ends of the map
   const cuts = path.filter((c, k) => k > 4 && k < path.length - 3 && round(map, c) <= 4 && walk(map, start, (i) => map.cells[i] === 1 && i !== c).dist[exit] < 0), doors = [], keys = [];      // cells without a way round
   for (let n = 0; n < locks; n++) {
     const part = cuts.slice(Math.floor((n * cuts.length) / locks), Math.floor(((n + 1) * cuts.length) / locks)); if (!part.length) return null; doors.push(rng.pick(part)); }
   const used = new Set([start, exit, ...doors]);
-  for (let n = 0; n < locks; n++) {                                                         // key n lies before door n, as far from the way as possible
-    const reach = walk(map, start, (i) => map.cells[i] === 1 && !doors.slice(n).includes(i)).dist, off = walk(map, path).dist, near = n ? walk(map, start, (i) => map.cells[i] === 1 && !doors.slice(n - 1).includes(i)).dist : null;
-    const spots = floor.filter((i) => reach[i] > 3 && !used.has(i) && (!near || near[i] < 0)).sort((a, b) => off[b] - off[a]); if (!spots.length) return null; const key = spots[rng.int(0, Math.min(5, spots.length - 1))]; keys.push(key); used.add(key);
+  for (let n = 0; n < locks; n++) {                                                         // key n lies before door n, off the way and far from the door
+    const reach = walk(map, start, (i) => map.cells[i] === 1 && !doors.slice(n).includes(i)).dist, off = walk(map, path).dist, door = walk(map, doors[n]).dist, near = n ? walk(map, start, (i) => map.cells[i] === 1 && !doors.slice(n - 1).includes(i)).dist : null;
+    const spots = floor.filter((i) => reach[i] > 3 && door[i] >= (map.w + map.h) / 8 && !used.has(i) && (!near || near[i] < 0)).sort((a, b) => 2 * off[b] + door[b] - 2 * off[a] - door[a]); if (!spots.length) return null; const key = spots[rng.int(0, Math.min(5, spots.length - 1))]; keys.push(key); used.add(key);
   }
   const steps = walk(map, start).dist, spread = (n, ok, apart) => { const out = []; for (const i of rng.shuffle(floor)) { if (out.length === n) break; if (!used.has(i) && ok(i) && out.every((j) => Math.abs((i % map.w) - (j % map.w)) + Math.abs(((i / map.w) | 0) - ((j / map.w) | 0)) >= apart)) { out.push(i); used.add(i); } } return out; };
-  return { ...map, start, exit, doors, keys, enemies: spread(enemies, (i) => steps[i] >= safe, 4), loot: spread(loot, (i) => round(map, i) <= 5 && steps[i] > 5, 6) };
+  return { ...map, start, exit, doors, keys, enemies: spread(enemies, (i) => steps[i] >= safe && (fight || round(map, i) === 8), 4), loot: spread(loot, (i) => round(map, i) <= 5 && steps[i] > 5, 6) };
 }
 ```
 
 - Solid things (rocks, tables) only where `round` is 8, at least two cells apart. There they can never close a way.
-- Can the player not fight? Then put enemies only where `round` is 5 or more: in a corridor nobody gets past them.
-- One cell of the grid must be wider than the figure. Otherwise it gets stuck in corridors that the check calls free.
+- Can the player not fight or jump over them? Then `fight: false`: enemies stand only where one can walk round them.
+- One cell of the grid must be wider than the figure. Otherwise it gets stuck in corridors that the check calls free. Too narrow, or the figure cannot turn round on the spot (snake, car, tank)? Use `grow` from step 8.
+- Small maps: from about 16 x 12 cells. Below about 20 x 16 they start to repeat.
 - With `loops` there are fewer cells without a way round. For two or more locks use `loops: 0` or `1`.
 
 ## Step 6: platform courses
@@ -122,14 +123,15 @@ export function place(map, rng, { locks = 1, enemies = 6, loot = 4, safe = 8, le
 Take the numbers from the game itself, not from memory.
 
 ```js
-// jumps.js: figure = { speed, jump, gravity } in pixels and seconds, dt = the fixed step of the game
-export function reach({ speed, jump, gravity }, rise = 0, dt = 1 / 60) {                    // how wide a gap can be when the other side is `rise` higher. -1: too high
-  let x = 0, y = 0, v = jump, best = -1; for (let i = 0; i < 2000; i++) { v -= gravity * dt; x += speed * dt; y += v * dt; if (y >= rise) best = x; else if (v < 0) break; } return best;
+// jumps.js: figure = { speed, jump, gravity, jumps } in pixels and seconds (jumps: 2 = double jump), dt = the fixed step of the game
+export function reach({ speed, jump, gravity, jumps = 1 }, rise = 0, dt = 1 / 60) {                    // how wide a gap can be when the other side is `rise` higher. -1: too high
+  let x = 0, y = 0, v = jump, best = -1, left = jumps - 1; for (let i = 0; i < 2000; i++) { if (v <= 0 && left > 0) { left--; v = jump; } v -= gravity * dt; x += speed * dt; y += v * dt; if (y >= rise) best = x; else if (v < 0) break; } return best;
 }
-export function makeCourse(rng, figure, { length = 6000, ground = 400, top = 140, bottom = 560, from = 0.45, to = 0.85, wide = [90, 260], runner = false, dt } = {}) {
-  const high = (figure.jump * figure.jump) / (2 * figure.gravity), out = [{ x: 0, y: ground, w: 400 }];      // y points down, as on a canvas. The first one is long and safe
+export function makeCourse(rng, who, { after = null, length = 6000, until = length, ground = 400, top = 140, bottom = 560, from = 0.45, to = 0.85, wide = [90, 260], runner = false, dt } = {}) {
+  const out = [after ?? { x: 0, y: ground, w: 400 }];      // y points down, as on a canvas. The first one is long and safe
   for (let hard = 0; ; ) {
-    const p = out.at(-1), at = Math.min(1, p.x / length); if (p.x + p.w >= length) return out;
+    const p = out.at(-1), at = Math.min(1, p.x / length); if (p.x + p.w >= until) return after ? out.slice(1) : out;
+    const figure = typeof who === "function" ? who(p.x + p.w) : who, high = ((figure.jumps ?? 1) * figure.jump * figure.jump) / (2 * figure.gravity);
     const rest = hard >= 3, use = rest ? from : from + (to - from) * at * (0.6 + 0.4 * rng.next()); hard = rest ? 0 : hard + 1;      // after three jumps an easy one with a long landing
     let y = p.y + rng.int(-Math.floor(high * use), Math.floor(high)); y = Math.max(top, Math.min(bottom, y)); let most = reach(figure, p.y - y, dt); if (most < 0) { y = p.y; most = reach(figure, 0, dt); } const gap = Math.max(30, Math.round(most * use));
     let w = rng.int(...wide) * (rest ? 1.5 : 1); if (runner) w = Math.max(w, most - gap + 40);      // who cannot brake in the air must not fly over it
@@ -139,6 +141,11 @@ export function makeCourse(rng, figure, { length = 6000, ground = 400, top = 140
 ```
 
 `use` is the share of the possible jump: 0.45 is easy, 0.85 needs care, above 0.9 only luck. The generator never asks for more than `to`.
+
+- **Endless:** `length` is where the course is hardest, `until` where this piece ends. The next piece: `makeCourse(rng.part("piece" + n), who, { after: last, until: last.x + 3000 })`.
+- **It gets faster while running?** Give a function instead of the figure: `(x) => ({ speed: 420 + x / 50, jump, gravity })`. It must return the speed the game really has at that place.
+- A double jump counts with the second jump at the highest point. Whoever jumps later gets further, so there is always something in hand.
+
 Set `runner: true` when the figure runs by itself. The platforms are meant to be open from below: with solid blocks a runner hits the edge of a higher one.
 
 ## Step 7: walk through a thousand
@@ -163,6 +170,7 @@ export function survey(make, { count = 1000, rules = {} } = {}) {
 
 The survey must also be able to fail: move one key behind its door and see it reported.
 
+- **Locks without a point?** Measure the steps from each key to its door. A key beside its door is no task.
 - **All feel the same?** Look at `least` and `most`: if `steps` runs only from 48 to 55, the settings are too narrow. Mix kinds: rooms, then a cave, then few large rooms.
 - Look at twelve maps side by side (step 8). Numbers do not see ugliness.
 
@@ -171,13 +179,17 @@ The survey must also be able to fail: move one key behind its door and see it re
 ```js
 // level.js: tries again with the next part of the seed until a map suits. Same seed, same number of tries, same map.
 import { seeded } from "./seed.js"; import { makeRooms } from "./rooms.js"; import { makeCave } from "./caves.js"; import { place } from "./place.js"; import { finish } from "./check.js";
-export function makeLevel(seed, depth = 1) {
+export function makeLevel(seed, depth = 1, { w = 48, h = 32, ...more } = {}) {                // more: settings for place, such as fight: false
   const hard = Math.min(1, (depth - 1) / 10), kind = depth % 3 === 0 ? "cave" : "rooms";
   for (let tries = 1; tries <= 60; tries++) {
-    const rng = seeded(`v1:${seed}:${depth}:${tries}`), easy = tries > 40, map = kind === "cave" ? makeCave(rng.part("map")) : makeRooms(rng.part("map"), { rooms: 7 + Math.round(5 * hard), loops: depth % 2 });
-    const level = place(map, rng.part("things"), { locks: easy || kind === "cave" ? 0 : hard > 0.4 ? 2 : 1, enemies: 4 + Math.round(8 * hard), loot: 4 }); if (level && finish(level).ok) return { ...level, kind, depth, seed, tries };
+    const rng = seeded(`v1:${seed}:${depth}:${tries}`), easy = tries > 40, map = kind === "cave" ? makeCave(rng.part("map"), { w, h }) : makeRooms(rng.part("map"), { w, h, rooms: Math.max(3, Math.round(((7 + 5 * hard) * w * h) / 1536)), max: Math.min(9, h >> 2), loops: depth % 2 });
+    const level = place(map, rng.part("things"), { locks: easy || kind === "cave" ? 0 : hard > 0.4 ? 2 : 1, enemies: 4 + Math.round(8 * hard), loot: 4, ...more }); if (level && finish(level).ok) return { ...level, kind, depth, seed, tries };
   }
   return null;                                                                          // the survey shows whether this ever happens
+}
+export function grow(m, k = 2) {                                                          // every cell becomes k x k cells: wide corridors. Always the last step, after finish
+  const w = m.w * k, block = (i) => Array.from({ length: k * k }, (_, n) => (((i / m.w) | 0) * k + ((n / k) | 0)) * w + (i % m.w) * k + (n % k)), one = (i) => block(i)[0], cells = new Uint8Array(w * m.h * k); m.cells.forEach((c, i) => { if (c) for (const j of block(i)) cells[j] = c; });
+  return { ...m, w, h: m.h * k, cells, start: one(m.start), exit: one(m.exit), keys: m.keys.map(one), enemies: m.enemies.map(one), loot: m.loot.map(one), doors: m.doors.map(block) };      // a door is now a list of cells
 }
 export function drawMap(c, m, size = 8, ox = 0, oy = 0) {                                    // for looking at many maps, not for the game
   c.fillStyle = "#1b2238"; c.fillRect(ox, oy, m.w * size, m.h * size); const dot = (i, col, k = 1) => { c.fillStyle = col; c.fillRect(ox + (i % m.w) * size + ((1 - k) * size) / 2, oy + Math.floor(i / m.w) * size + ((1 - k) * size) / 2, size * k, size * k); };

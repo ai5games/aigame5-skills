@@ -59,14 +59,15 @@ const show = (story, id, s) => {
   return { id, state: s, lines: [n.say ?? []].flat().map((l) => (typeof l === "string" ? { text: l } : l)).filter((l) => test(l.if, s)).map((l) => ({ who: l.who ?? n.who ?? null, face: l.face ?? n.face ?? null, text: l.text })), options: (n.ask ?? []).filter((c) => test(c.if, s) && !(c.once && s[c.once])), to: n.end ? null : typeof n.to === "string" ? n.to : ((n.to ?? []).find((r) => test(r.if, s))?.to ?? null), end: !!n.end };
 };
 export const enter = (story, id, s) => show(story, id, change(story.nodes[id] ?? {}, s));
-export function createTalk(story, { state = {}, saved = null } = {}) {
-  let at, line = 0, over = false; const go = (id, s) => { for (let i = 0; i < 100; i++) { at = enter(story, id, s); line = 0; if (at.lines.length || at.options.length || !at.to) { over = !at.lines.length && !at.options.length; return; } id = at.to; s = at.state; } throw Error("goes round without a word: " + id); };      // nodes without words only lead on
+export function createTalk(story, { state = {}, saved = null, live = () => ({}), onChange = () => {} } = {}) {      // live and onChange: only for a world that goes on meanwhile, see step 7
+  let at, line = 0, over = false; const tell = (e) => { if (e?.set || e?.add || e?.once) onChange({ set: e.set, add: e.add, once: e.once }); };
+  const go = (id, s) => { for (let i = 0; i < 100; i++) { at = enter(story, id, { ...s, ...live() }); tell(story.nodes[id]); line = 0; if (at.lines.length || at.options.length || !at.to) { over = !at.lines.length && !at.options.length; return; } id = at.to; s = at.state; } throw Error("goes round without a word: " + id); };      // nodes without words only lead on
   if (saved) { at = show(story, saved.id, saved.state); line = Math.min(saved.line, Math.max(0, at.lines.length - 1)); over = saved.over; } else go(story.start, state);      // loading shows the node, but does not give its reward again
   const last = () => line >= at.lines.length - 1;
   return {
     get view() { return { id: at.id, ...(at.lines[line] ?? { who: null, face: null, text: "" }), options: last() ? at.options : [], over }; }, get state() { return at.state; },
     next() { if (over) return false; if (!last()) { line++; return true; } if (at.options.length) return false; if (at.to) go(at.to, at.state); else over = true; return true; },
-    choose(i) { const c = !over && last() ? at.options[i] : null; if (!c) return false; go(c.to, change(c, at.state)); return true; },
+    choose(i) { const c = !over && last() ? at.options[i] : null; if (!c) return false; const s = change(c, { ...at.state, ...live() }); tell(c); go(c.to, s); return true; },
     save: () => ({ id: at.id, line, over, state: at.state }),
   };
 }
@@ -132,24 +133,25 @@ export function createTyper(el, { speed = 40, calm = matchMedia("(prefers-reduce
 ```js
 // box.js
 import { createTyper } from "./typer.js";
-export function createBox(root, { speed = 40, wait = 350, fill = (t) => t, onLine = () => {} } = {}) {
-  const $ = (c) => root.querySelector(c), typer = createTyper($(".text"), { speed }), held = new Set(), log = []; let talk = null, done = null, offered = false, since = 0;
-  const buttons = () => [...root.querySelectorAll(".choices button")], early = () => performance.now() - since < wait;
+export function createBox(root, { speed = 40, wait = 350, behind = [], fill = (t) => t, onLine = () => {} } = {}) {
+  const $ = (c) => root.querySelector(c), typer = createTyper($(".text"), { speed }), held = new Set(), log = []; let talk = null, done = null, offered = false, since = 0, opener = null;
+  const buttons = () => [...root.querySelectorAll(".choices button")], early = () => performance.now() - since < wait, covered = () => !!document.querySelector("dialog:modal");      // a menu lies over the talk: the keys belong to the menu
+  function close() { talk = null; root.hidden = true; for (const el of behind) el.inert = false; if (opener?.isConnected) opener.focus({ preventScroll: true }); opener = null; }
   function draw() {
-    const v = talk.view; offered = false; $(".choices").replaceChildren(); $(".more").hidden = true; if (v.over) { const t = talk, f = done; talk = null; root.hidden = true; f(t.state); return; }
+    const v = talk.view; offered = false; $(".choices").replaceChildren(); $(".more").hidden = true; if (v.over) { const t = talk, f = done; close(); f(t.state); return; }
     const text = fill(v.text); root.hidden = false; $(".who").textContent = v.who ?? ""; $(".face").hidden = !v.face; if (v.face) $(".face").src = v.face; typer.set(text); $(".live").textContent = v.who ? `${v.who}: ${text}` : text; log.push([v.who, text]); onLine(v);
   }
   function offer() { offered = true; const o = talk.view.options; $(".more").hidden = o.length > 0; $(".choices").replaceChildren(...o.map((c) => Object.assign(document.createElement("button"), { type: "button", textContent: fill(c.text) }))); since = performance.now(); buttons()[0]?.focus({ preventScroll: true }); }
   function choose(i) { if (!talk || !offered || !buttons()[i]) return; if (early()) { since = performance.now(); return; } log.push([null, "> " + buttons()[i].textContent]); talk.choose(i); draw(); }      // whoever hammers Enter must stop for a moment first, or answers by accident
-  function press() { if (!talk) return; if (!typer.done) { typer.finish(); offer(); } else if (talk.view.options.length) { const i = buttons().indexOf(document.activeElement); if (i >= 0) choose(i); else buttons()[0]?.focus(); } else { talk.next(); draw(); } }
+  function press() { if (!talk || covered()) return; if (!typer.done) { typer.finish(); offer(); } else if (talk.view.options.length) { const i = buttons().indexOf(document.activeElement); if (i >= 0) choose(i); else buttons()[0]?.focus(); } else { talk.next(); draw(); } }
   function move(d) { const b = buttons(); if (b.length) b[(b.indexOf(document.activeElement) + d + b.length) % b.length].focus(); }
   root.addEventListener("click", (e) => { if (!talk) return; const i = buttons().indexOf(e.target.closest("button")); if (i >= 0) choose(i); else if (!talk.view.options.length || !typer.done) press(); });
   addEventListener("keydown", (e) => {                                                      // a key that belongs to the talk never reaches the game, not even its repeats afterwards
-    if (held.has(e.code) && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); return; } if (!talk || e.ctrlKey || e.metaKey || e.altKey) return; const n = /^Digit([1-9])$/.exec(e.code), go = e.code === "Enter" || e.code === "Space", dir = { ArrowUp: -1, ArrowDown: 1 }[e.code]; if (!n && !go && !dir) return;
+    if (held.has(e.code) && e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); return; } if (!talk || covered() || e.ctrlKey || e.metaKey || e.altKey) return; const n = /^Digit([1-9])$/.exec(e.code), go = e.code === "Enter" || e.code === "Space", dir = { ArrowUp: -1, ArrowDown: 1 }[e.code]; if (!n && !go && !dir) return;
     e.preventDefault(); e.stopImmediatePropagation(); held.add(e.code); if (e.repeat) return; if (go) press(); else if (dir) move(dir); else choose(n[1] - 1);
   }, true);
-  addEventListener("keyup", (e) => { if (held.delete(e.code) && talk) e.preventDefault(); }, true); addEventListener("blur", () => held.clear());
-  return { press, move, log, get open() { return !!talk; }, run(t) { talk = t; return new Promise((f) => { done = f; draw(); }); }, tick(dt) { if (!talk) return; typer.tick(dt); if (typer.done && !offered) offer(); }, stop() { talk = null; root.hidden = true; } };
+  addEventListener("keyup", (e) => { if (held.delete(e.code)) e.preventDefault(); }, true); addEventListener("blur", () => held.clear());
+  return { press, move, log, get open() { return !!talk; }, run(t) { talk = t; opener = document.activeElement; for (const el of behind) el.inert = true; return new Promise((f) => { done = f; draw(); }); }, tick(dt) { if (!talk || covered()) return; typer.tick(dt); if (typer.done && !offered) offer(); }, stop() { if (talk) close(); } };
 }
 export function tooLong(root, texts) {                                                       // with the real font, at the smallest size: which texts do not fit?
   const el = root.querySelector(".text"), was = root.hidden, old = [...el.childNodes]; root.hidden = false; const bad = texts.filter((t) => { el.textContent = t; return el.scrollHeight > el.clientHeight + 1; }); el.replaceChildren(...old); root.hidden = was; return bad;
@@ -164,6 +166,9 @@ async function talkTo(story) { if (box.open) return; keys.clear(); state = await
 function frame(dt) { box.tick(dt); if (!box.open) update(dt); draw(); }                       // the world waits while somebody talks
 ```
 
+- **Does the world go on meanwhile** (idle game, online, a clock)? Then the state at the end is old, and storing it would delete what was earned during the talk. Leave the result of `run` alone and give two functions:
+  `createTalk(story, { state, live: () => ({ coins: game.coins }), onChange: (e) => { game = change(e, game); save(game); } })`. `live` is read again at every node, `onChange` takes only the difference.
+- Game made of buttons and other elements? `createBox(root, { behind: [document.querySelector("#game")] })` makes them unusable during the talk. The box itself must not be inside.
 - To save in the middle: keep the talk in a variable, store `talk.save()`, and load it with `createTalk(story, { saved })`.
 - Gamepad: A calls `box.press()`, up and down call `box.move(-1)` and `box.move(1)`, each once per press (`web-game-menus`).
 - `log` is everything said so far. A long story needs a screen to read it again.
@@ -183,11 +188,12 @@ export function translate(story, map) { const t = (k, old) => map[k] ?? old; ret
 2. **It can fail:** take the way out of one node, misspell one flag. Both are reported.
 3. **Hammering:** press Enter ten times a second, and hold it down. No answer is chosen by accident, and the hero does not jump afterwards.
 4. **Without a mouse, and with taps only:** one whole talk each.
-5. **Rewards once:** save on the line after a gift, load, go on: one gift.
-6. **`tooLong`** at 360 px width is empty, for every language.
-7. **Rows stay:** compare the line breaks at the start and at the end of typing.
-8. **Screen reader:** the live text holds the whole line once, not letter by letter.
-9. **Read aloud** by a person, once through every ending. NOT CHECKED if nobody did.
+5. **Nothing lost:** earn or lose something in the game during a talk, pay in the talk: both count. Open the pause menu over a talk: Enter belongs to the menu.
+6. **Rewards once:** save on the line after a gift, load, go on: one gift.
+7. **`tooLong`** at 360 px width is empty, for every language.
+8. **Rows stay:** compare the line breaks at the start and at the end of typing.
+9. **Screen reader:** the live text holds the whole line once, not letter by letter.
+10. **Read aloud** by a person, once through every ending. NOT CHECKED if nobody did.
 
 ## Output format
 
