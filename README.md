@@ -53,6 +53,8 @@ skills directory your AI tool loads.
 | [`web-game-level-select`](skills/web-game-level-select/SKILL.md) | Level buttons or a path on a map, with stars, locks, progress that survives updates and a check that every level can be reached |
 | [`web-game-boss-fight`](skills/web-game-boss-fight/SKILL.md) | Attacks as a table, warnings that match the harm, phases, and a search that finds attacks nobody can escape |
 | [`web-game-positional-sound`](skills/web-game-positional-sound/SKILL.md) | Hear where things are: left and right, distance, walls and doors, headphones, mono, signs for the eyes, measured at each ear |
+| [`web-game-replay`](skills/web-game-replay/SKILL.md) | Watch a round again, race against its ghost, share it as a short text, and find what makes the same round go differently |
+| [`web-game-loading`](skills/web-game-loading/SKILL.md) | A true loading bar, only what is needed first, broken lines and missing files survived, every file made to fail in every way |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
