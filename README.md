@@ -41,6 +41,8 @@ skills directory your AI tool loads.
 | [`web-game-menus`](skills/web-game-menus/SKILL.md) | Title, pause, settings and "are you sure?" screens for mouse, touch, keyboard and gamepad, with no key leaking into the game |
 | [`web-game-hud`](skills/web-game-hud/SKILL.md) | Score, lives, bars, timers, messages and floating points that fit every screen, with an automatic overlap and readability check |
 | [`web-rhythm-game`](skills/web-rhythm-game/SKILL.md) | Games on the beat: a clock that follows what is heard, delay correction, tempo finding, text charts, fair judging |
+| [`web-game-sounds`](skills/web-game-sounds/SKILL.md) | Playing effects well: one loudness, variation, limits when much happens at once, loops, the mix, and a measured busiest second |
+| [`web-game-drag-and-drop`](skills/web-game-drag-and-drop/SKILL.md) | Inventories, cards and puzzle pieces for mouse, touch and keyboard, with a random test that nothing is lost or doubled |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
