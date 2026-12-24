@@ -47,6 +47,8 @@ skills directory your AI tool loads.
 | [`web-game-dialogue`](skills/web-game-dialogue/SKILL.md) | Conversations with choices, conditions and typing effect, with a check that walks every answer and finds dead ends |
 | [`web-game-ambience`](skills/web-game-ambience/SKILL.md) | Rain, wind, sea, fire, caves and night made by code, changing with the place, measured for clicks, gaps and loudness |
 | [`web-game-minimap`](skills/web-game-minimap/SKILL.md) | Small map, big map, fog, markers, arrows to things out of sight and a line for the lost, compared with the real world |
+| [`game-trailer`](skills/game-trailer/SKILL.md) | A trailer as MP4 with sound out of the game itself, filmed frame by frame, cut, captioned and checked |
+| [`web-game-waves`](skills/web-game-waves/SKILL.md) | Waves of enemies that rise and let up, appear in fair places, and are played by a program to find the unfair ones |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
