@@ -51,13 +51,13 @@ dialog cannot be clicked or focused, and screen readers know what is going on.
 export function createMenus({ onChange = () => {}, actions = {}, root = document } = {}) {
   const stack = [], held = new Set(), $ = (id) => root.querySelector(`dialog#${id}`); let padWait = false;
   const top = () => stack.at(-1) ?? null, early = () => performance.now() - top().at < Number(top().d.dataset.wait ?? 0), tell = () => onChange(stack.length > 0, top()?.d.id ?? null);
-  const first = (d) => (d.querySelector("[autofocus]:not(:disabled)") ?? d.querySelector("button:not(:disabled),input:not(:disabled),select,a[href]"))?.focus();
+  const first = (d) => { const all = [...d.querySelectorAll("button,input,select,a[href]")].filter((e) => !e.disabled && e.getClientRects().length); (all.find((e) => e.autofocus) ?? all[0])?.focus(); };      // only what can be seen
   function open(id) {
     const d = $(id); if (!d) throw Error("no dialog: " + id); if (stack.some((s) => s.d === d)) return false;
     if (!d.dataset.ready) { d.dataset.ready = "1"; d.addEventListener("cancel", (e) => { e.preventDefault(); if (top()?.d === d) back(); }); d.addEventListener("close", () => { const i = stack.findIndex((s) => s.d === d); if (i >= 0 && !d.open) drop(i); }); d.addEventListener("click", click); }
     stack.push({ d, from: document.activeElement, at: performance.now() }); d.showModal(); first(d); tell(); return true;
   }
-  function drop(i) { const gone = stack.splice(i); for (const s of gone.reverse()) if (s.d.open) s.d.close(); const f = gone.at(-1).from; if (f?.isConnected && f !== document.body) f.focus({ preventScroll: true }); padWait = true; tell(); }   // whatever closes it, the stack stays right
+  function drop(i) { const gone = stack.splice(i); for (const s of gone.reverse()) if (s.d.open) s.d.close(); const f = gone.at(-1).from; if (f?.isConnected && f !== document.body) f.focus({ preventScroll: true }); if (stack.length && document.activeElement !== f) first(top().d); padWait = true; tell(); }   // whatever closes it, the stack stays right
   function run(act, b) { if (!actions[act]) throw Error("no action: " + act); actions[act](b); }
   function back() {                                                                    // data-root: no way back (title). data-on-back: an action instead (game over, back to the title)
     if (!stack.length || "root" in top().d.dataset || early()) return false; const act = top().d.dataset.onBack; if (act) run(act); else drop(stack.length - 1); return true;
@@ -198,7 +198,10 @@ function frame(t) { nav.poll(); if (!menus.isOpen) { update(Math.min(0.05, (t - 
 dialog { max-width: min(92vw, 420px); max-height: 92dvh; overflow: auto; overscroll-behavior: contain; border: 0; border-radius: 16px; padding: 20px; }
 dialog::backdrop { background: #000a; }
 dialog button, dialog .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 48px; margin: 8px 0; font: inherit; }
+dialog [hidden] { display: none !important; }      /* without this line display: flex wins, and a hidden button stays visible and can be pressed */
 ```
+
+A button that makes no sense now gets `hidden`: "Continue" without a saved game, "Delete save" after deleting. Put `autofocus` on "Continue": if it is hidden, the focus starts on the next one.
 
 Set `display` on `dialog[open]` only: `dialog { display: flex }` makes a closed dialog visible.
 
@@ -213,6 +216,7 @@ Set `display` on `dialog[open]` only: `dialog { display: flex }` makes a closed 
 7. **Settings:** each has an effect at once and after a reload. Nonsense in the storage gives the normal values.
 8. **Embedded:** run the game in `<iframe sandbox="allow-scripts">`. Menus work, settings may be forgotten, no error.
 9. **Small:** 360 x 640 and 640 x 360. Everything in reach, by scrolling if need be, buttons at least 44 px high.
+10. **Hidden buttons:** without a saved game "Continue" is not on the screen and cannot be reached with arrow keys. After "Delete save" the focus is on a button that is still there.
 
 ## Output format
 
