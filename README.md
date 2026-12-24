@@ -57,6 +57,8 @@ skills directory your AI tool loads.
 | [`web-game-loading`](skills/web-game-loading/SKILL.md) | A true loading bar, only what is needed first, broken lines and missing files survived, every file made to fail in every way |
 | [`web-game-no-sound`](skills/web-game-no-sound/SKILL.md) | Why a game is silent, crackles or lags: a probe that listens at the loudspeaker end and names the cause, also on a phone |
 | [`web-game-result-screen`](skills/web-game-result-screen/SKILL.md) | The end of a round: one true sentence, no accidental restart, and a result picture to share, tested with the worst texts |
+| [`web-game-engine-sound`](skills/web-game-engine-sound/SKILL.md) | Engines, wind, tyres, jetpacks that follow the game: a gearbox between speed and sound, and nothing that rings on, measured without ears |
+| [`web-game-shop`](skills/web-game-shop/SKILL.md) | Upgrades between rounds: what a purchase changes, no double buys, no lost coin, and a test whether the prices leave a choice |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
