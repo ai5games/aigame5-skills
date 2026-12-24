@@ -133,7 +133,7 @@ startButton.addEventListener("click", () => { ctx.resume(); air.go(PLACES.forest
 // into the house:  air.inside(1);     pause menu:  air.hush(true);
 ```
 
-- **Weather that grows:** `go({ beds: { rain: strength, wind: 0.3 + strength / 2 } }, 2)` with `strength` from 0 to 1. Rain is seen first and heard at the same moment, thunder comes 1 to 3 seconds after its flash.
+- **Weather that grows:** `go({ beds: { rain: strength, wind: 0.3 + strength / 2 } }, 2)` with `strength` from 0 to 1. Rain is heard the moment it is seen, thunder comes 1 to 3 seconds after its flash.
 - Going on foot from place to place: 2 to 4 seconds. Through a door: under one second. A new level: fade out with the picture.
 - Tab hidden: `ctx.suspend()`, and `resume()` when it comes back, together with music and effects.
 - An own slider "Surroundings" in the settings, apart from music and effects. Some people hear badly in noise, others play only for the rain.
