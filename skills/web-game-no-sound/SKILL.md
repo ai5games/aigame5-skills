@@ -13,7 +13,7 @@ Here nobody guesses: **listen at the end of the line first, then follow the soun
 - No sound at all, or only on some devices, browsers or after some time.
 - Sounds crackle, come too late, or all at once after the first tap.
 
-**Not a good fit:** games in which an engine hides the sound in WebAssembly, and native apps. Speech by `speechSynthesis` goes past the probe: `web-game-voice`.
+**Not a good fit:** native apps, and engines that mix the sound themselves, such as Godot: there the probe only says whether anything leaves the game (`mixer`). Phaser, Howler and Unity use the ordinary way and can be read. Speech by `speechSynthesis` goes past the probe: `web-game-voice`.
 
 ## Step 1: device or game?
 
@@ -42,7 +42,7 @@ Three files, only while testing. They have to stand **before every other script*
 (() => {
   if (window.soundProbe) return;
   const Real = window.AudioContext ?? window.webkitAudioContext, t0 = performance.now(), now = () => Math.round(performance.now() - t0);
-  const log = { contexts: [], plays: [], decodes: [], media: [], files: [], gesture: null, last: 0 }, outs = new WeakMap(), peaks = new WeakMap(), taps = new WeakMap();
+  const log = { contexts: [], plays: [], decodes: [], media: [], files: [], gesture: null, last: 0, mixers: 0 }, outs = new WeakMap(), peaks = new WeakMap(), taps = new WeakMap();
   const infoOf = (ctx) => log.contexts.find((c) => c.ctx === ctx);
   const wrap = (proto, name, make) => { const old = proto?.[name]; if (old) proto[name] = make(old); };
 
@@ -56,7 +56,7 @@ Three files, only while testing. They have to stand **before every other script*
   }
   const connect = AudioNode.prototype.connect, disconnect = AudioNode.prototype.disconnect;
   AudioNode.prototype.connect = function (to, ...rest) {
-    const r = connect.call(this, to, ...rest); if (!outs.has(this)) outs.set(this, new Set()); outs.get(this).add(to);
+    const r = connect.call(this, to, ...rest); if (!outs.has(this)) outs.set(this, new Set()); outs.get(this).add(to); if (to instanceof AudioParam) fed.add(to); if (this instanceof (window.AudioWorkletNode ?? ScriptProcessorNode) || this instanceof ScriptProcessorNode) log.mixers++;
     if (to instanceof AudioDestinationNode && infoOf(this.context)) connect.call(this, tap(this.context).split, ...rest.slice(0, 1));
     return r;
   };
@@ -64,10 +64,14 @@ Three files, only while testing. They have to stand **before every other script*
     const r = disconnect.apply(this, a); if (!(a[0] instanceof AudioNode) && !(a[0] instanceof AudioParam)) outs.delete(this); else { outs.get(this)?.delete(a[0]); if (a[0] instanceof AudioDestinationNode && taps.has(this.context)) try { disconnect.call(this, tap(this.context).split); } catch { /* was not joined */ } }
     return r;
   };
-  function way(node, seen = new Set()) {                                                 // does it reach the loudspeaker, and is a gain of 0 on every way?
-    if (node instanceof AudioDestinationNode) return "open"; if (seen.has(node) || node instanceof AudioParam) return "none"; seen.add(node);
-    let best = "none"; for (const n of outs.get(node) ?? []) { const w = way(n, seen); if (w === "open") { best = "open"; break; } if (w === "zero") best = "zero"; }
-    return best === "open" && node instanceof GainNode && Math.abs(node.gain.value) < 0.0005 ? "zero" : best;
+  const loudAt = new WeakMap(), fed = new WeakSet();                                       // until when a volume was told to be above 0; volumes that another sound moves
+  const mark = (param, value, time) => { if (value > 0.0005) loudAt.set(param, Math.max(loudAt.get(param) ?? 0, time)); };
+  for (const name of ["setValueAtTime", "linearRampToValueAtTime", "exponentialRampToValueAtTime", "setTargetAtTime", "setValueCurveAtTime"]) wrap(AudioParam.prototype, name, (old) => function (v, time, ...rest) { const r = old.call(this, v, time, ...rest); mark(this, typeof v === "number" ? v : Math.max(...v), name === "setTargetAtTime" && v > 0 ? Infinity : time + (name === "setValueCurveAtTime" ? rest[0] : 0)); return r; });
+  for (const name of ["cancelScheduledValues", "cancelAndHoldAtTime"]) wrap(AudioParam.prototype, name, (old) => function (time) { const r = old.call(this, time); if ((loudAt.get(this) ?? 0) > time) loudAt.set(this, time); return r; });
+  function way(node, from = 0, seen = new Set()) {                                       // open: reaches the loudspeaker. zero: a volume of 0 on every way. control: only moves a value. none
+    if (node instanceof AudioDestinationNode) return "open"; if (node instanceof AudioParam) return "control"; if (seen.has(node)) return "none"; seen.add(node);
+    const rank = ["none", "control", "zero", "open"]; let best = "none"; for (const n of outs.get(node) ?? []) { const w = way(n, from, seen); if (rank.indexOf(w) > rank.indexOf(best)) best = w; }
+    return best === "open" && node instanceof GainNode && Math.abs(node.gain.value) < 0.0005 && !fed.has(node.gain) && !(loudAt.get(node.gain) >= from) ? "zero" : best;
   }
 
   if (Real) {
@@ -81,8 +85,9 @@ Three files, only while testing. They have to stand **before every other script*
   }
   function started(node, when, offset) {
     const c = infoOf(node.context); if (!c) return; const b = node instanceof AudioBufferSourceNode ? node.buffer : undefined;
-    const p = { at: now(), ctx: c, state: node.context.state, late: (when || 0) - node.context.currentTime, node, buffer: b, offset: offset || 0, rate: node.playbackRate?.value ?? 1, wait: log.last ? performance.now() - log.last : null, way: null, ended: false };
-    log.plays.push(p); node.addEventListener("ended", () => { p.ended = true; }); setTimeout(() => { p.way = way(node); }, 60); if (log.plays.length > 3000) log.plays.splice(0, 1000);
+    const p = { at: now(), ctx: c, state: node.context.state, late: (when || 0) - node.context.currentTime, node, buffer: b, offset: offset || 0, rate: node.playbackRate?.value ?? 1, wait: log.last ? performance.now() - log.last : null, way: null, from: Math.max(when || 0, node.context.currentTime) - 0.01, ended: false };
+    log.plays.push(p); node.addEventListener("ended", () => { p.ended = true; }); const look = () => { const w = way(node, p.from); if (p.way === null || p.way === "none" || (p.way !== "open" && w === "open")) p.way = w; }; look(); queueMicrotask(look); setTimeout(look, 60);      // some are connected only after start(), others cut off again at once
+    if (log.plays.length > 3000) log.plays.splice(0, 1000);
   }
   for (const T of [window.AudioBufferSourceNode, window.AudioScheduledSourceNode]) if (T && Object.hasOwn(T.prototype, "start")) wrap(T.prototype, "start", (old) => function (...a) { const r = old.apply(this, a); started(this, a[0], a[1]); return r; });
 
@@ -111,8 +116,9 @@ Three files, only while testing. They have to stand **before every other script*
     const out = [], add = (id, why, fix) => { if (!out.some((o) => o.id === id && o.why === why)) out.push({ id, why, fix }); };
     const live = log.contexts.filter((c) => c.ctx.state !== "closed"), used = new Set(log.plays.map((p) => p.ctx)), heard = log.contexts.some((c) => c.loud), tapped = log.gesture !== null && now() - log.gesture > 1000;
 
-    for (const f of log.files) if (f.status !== 200 && f.status !== 206) add("file", `${short(f.url)}: ${f.status || "no answer"}`, "Correct the path. Capital letters count on a server.");
-      else if (/html/.test(f.type)) add("file", `${short(f.url)}: the server sent a web page instead`, "The file is not there; the server answers with its start page.");
+    const gone = [...new Set(log.files.filter((f) => f.status !== 200 && f.status !== 206).map((f) => `${short(f.url)}: ${f.status || "no answer"}`))];
+    if (gone.length) add("file", gone.slice(0, 4).join(", ") + (gone.length > 4 ? ` and ${gone.length - 4} more` : ""), "Correct the path or add the file. Capital letters count on a server.");
+    for (const f of log.files) if (f.status === 200 && /html/.test(f.type)) add("file", `${short(f.url)}: the server sent a web page instead`, "The file is not there; the server answers with its start page.");
     const lost = out.length;
     for (const d of log.decodes) if (d.ok === false && (d.bytes || !lost)) add("decode", d.bytes === 0 ? "decodeAudioData got an empty or already used buffer" : /^\s*</.test(d.head) ? "decodeAudioData got a web page, not a sound" : `decodeAudioData refused ${d.bytes} bytes beginning with "${d.head}"`, d.bytes === 0 ? "Decode every file once and keep the AudioBuffer; for a second go use data.slice(0)." : "Check the file in the browser's address bar; convert it to MP3 or WAV.");
 
@@ -132,9 +138,9 @@ Three files, only while testing. They have to stand **before every other script*
       if (p.buffer) { const k = peakOf(p.buffer); if (k.peak < 0.001) count("empty", "the sound file itself is silent", "Export it again; check that the right track was chosen."); else { if (k.peak < 0.03) count("quiet-file", `the sound file is very quiet (highest value ${k.peak.toFixed(3)})`, "Make the file louder instead of the volume."); if (k.lead > 0.05) count("lead", `the file begins with ${Math.round(k.lead * 1000)} ms of silence`, "Cut it off, or start(0, lead)."); } if (p.offset >= p.buffer.duration) count("offset", "start(when, offset) begins behind the end of the file", "Order is start(when, offset, duration), all in seconds."); }
       if (p.late > 5) count("future", `planned ${Math.round(p.late)} s ahead`, "start() wants seconds of ctx.currentTime, not milliseconds and not performance.now().");
       if (p.rate === 0) count("rate", "playbackRate is 0", "1 is normal speed.");
-      const w = p.way === "zero" && !p.ended ? wayOf(p.node) : p.way;
+      const w = p.way === "zero" && !p.ended ? wayOf(p.node, p.from) : p.way;
       if (w === "none") count("not-joined", "the sound is not connected to ctx.destination", "source.connect(volume); volume.connect(ctx.destination)."); else if (w === "zero") count("zero", `a volume (GainNode) on the way is 0${heard ? " (as it should be for a music layer that waits)" : ""}`, "Look for the settings: a saved 0, a fade that never came back, a mute that stays on.");
-      if (p.state !== "running" && log.plays.every((q) => q.state !== "running")) count("asleep", `start() while the sound was ${p.state}`, "Sounds begun while asleep wait and all come at once. Wake first, then play.");
+      if (!heard && p.state !== "running" && log.plays.every((q) => q.state !== "running")) count("asleep", `start() while the sound was ${p.state}`, "Sounds begun while asleep wait and all come at once. Wake first, then play.");
     }
     for (const [id, c] of Object.entries(n)) add(id, `${c.why}${c.times > 1 ? ` (${c.times} times)` : ""}`, c.fix);
 
@@ -150,7 +156,7 @@ Three files, only while testing. They have to stand **before every other script*
     if (waits.length > 3 && wait > 60 && waits[(waits.length * 3) >> 2] - waits[waits.length >> 2] < 50) add("late", `sounds begin about ${Math.round(wait)} ms after the tap or key`, "Start it in the event itself, from a decoded AudioBuffer, not after a timer or a load.");
     if (/iPhone|iPad/.test(navigator.userAgent) && log.contexts.length && navigator.audioSession?.type !== "playback") add("switch", "an iPhone with its silent switch on plays no Web Audio", 'Look at the switch first. navigator.audioSession.type = "playback" plays all the same (Safari 16.4 and later).');
     const out1 = live.find((c) => (c.ctx.outputLatency || 0) > 0.12); if (out1) add("device-late", `the device itself needs ${Math.round(out1.ctx.outputLatency * 1000)} ms`, "Typical for Bluetooth. Nothing to repair; do not make the rules depend on hearing.");
-    if (!log.contexts.length && !log.media.length) add("never", "the game never made or played a sound", "It has no sound yet, or that code does not run. Look for an error in the console, or a setting that is off."); else if (!log.plays.length && !log.media.some((m) => m.state !== "wired")) add("never", "sound is set up, but nothing was started", "Do in the game what should be heard. If it stays like this, play() is never reached.");
+    if (!log.contexts.length && !log.media.length && document.querySelector("iframe")) add("frame", "no sound here, but there is another page inside this one", "The game may run in there. Put the probe into that page."); else if (!log.contexts.length && !log.media.length) add("never", "the game never made or played a sound", "It has no sound yet, or that code does not run. Look for an error in the console, or a setting that is off."); else if (log.mixers && !heard) add("mixer", "an engine mixes the sound itself and sends only silence", "Look in the settings of the engine and at its own volume; the probe cannot see single sounds there."); else if (!log.mixers && !log.plays.length && !log.media.some((m) => m.state !== "wired")) add("never", "sound is set up, but nothing was started", "Do in the game what should be heard. If it stays like this, play() is never reached.");
     const steady = log.media.some((m) => m.state === "plays" && !m.el.muted && m.el.volume > 0 && m.el.currentTime > 0 && !log.media.some((w) => w.state === "wired" && w.el === m.el));
     return { heard: heard || steady, peak: Math.max(0, ...log.contexts.map((c) => c.peak)), causes: out };
   };
@@ -216,7 +222,10 @@ The first line is the most important one:
 | `clipped` | Several loud sounds together: crackling |
 | `late` | A steady delay between key and sound: timer, loading, or silence at the start of the file (`lead`) |
 | `device-late` | Bluetooth. Not a fault of the game |
-| `never` | The line that plays is not reached: an error before it, or a setting |
+| `mixer` | Godot and the like: the engine is running and sends silence. Its own volume and settings |
+| `never` | The line that plays is not reached: an error before it, or a setting. Or your test never got as far as a sound |
+
+**Read the list even if you hear something.** A game with music can miss two effects for months; `file` and `media-file` show it. `zero` in a game that is heard is often right: a layer of the music that waits for its turn.
 
 **Repair one cause, then read again.** Several faults like to hide behind each other: only when the sound is awake does it show that the volume is 0. Finished means that the first line says "Sound leaves the game" and the list is empty or every entry in it is explained.
 

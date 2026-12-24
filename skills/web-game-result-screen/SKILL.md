@@ -63,11 +63,11 @@ export function headline(j, best, { say = EN, show = String, near = 0.1, low = f
 export const SHAPES = { wide: [1200, 630], square: [1080, 1080], tall: [1080, 1920] }, LOOK = { font: "system-ui, sans-serif", panel: "#14213d", text: "#ffffff", strong: "#ffd166", quiet: "#c9d3ea" };
 const letters = (s) => (globalThis.Intl?.Segmenter ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)].map((x) => x.segment) : [...s]);
 
-export function snap(canvas, width = 1200) {                                             // call it right after drawing, in the same frame: a WebGL picture is gone afterwards
-  const k = Math.min(1, width / canvas.width), c = document.createElement("canvas"); c.width = Math.max(1, Math.round(canvas.width * k)); c.height = Math.max(1, Math.round(canvas.height * k));
-  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(canvas, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height).data, first = d.slice(0, 4).join(); for (let i = 0; i < d.length; i += 4 * 97) if (d.slice(i, i + 4).join() !== first) return c;
-  return null;                                                                           // one single colour: the picture was missed. The card does without
+export function snap(canvas, into = document.createElement("canvas"), width = 1200) {     // call it right after drawing, in the same frame: a WebGL picture is gone afterwards. Quick enough for the middle of a round
+  const k = Math.min(1, width / canvas.width); into.width = Math.max(1, Math.round(canvas.width * k)); into.height = Math.max(1, Math.round(canvas.height * k)); const g = into.getContext("2d"); if (k === 1) g.imageSmoothingEnabled = false; g.drawImage(canvas, 0, 0, into.width, into.height); return into;
+}
+export function blank(art) {                                                             // one single colour: the picture was missed. Slow, so only when the round is over
+  const c = document.createElement("canvas"); c.width = c.height = 64; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(art, 0, 0, 64, 64); const d = new Uint32Array(g.getImageData(0, 0, 64, 64).data.buffer); return d.every((v) => v === d[0]);
 }
 export function drawCard(g, w, h, card, look = {}) {
   const c = { ...LOOK, ...look }, art = card.art, side = art && w > h, pad = Math.round(Math.min(w, h) * 0.06), boxes = [], least = w * 0.033;
@@ -99,15 +99,15 @@ export function drawCard(g, w, h, card, look = {}) {
 export async function makeCard(card, shape = "wide", look = {}) {
   const [w, h] = SHAPES[shape], c = document.createElement("canvas"); c.width = w; c.height = h; const words = [card.game, card.score, card.headline, card.name, ...(card.stats ?? []).flat()].join(" ");
   await Promise.race([Promise.all([500, 600, 700, 800].map((n) => document.fonts.load(`${n} 40px ${look.font ?? LOOK.font}`, words))), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});      // a web font that is not there yet would be drawn as another one
-  drawCard(c.getContext("2d"), w, h, card, look);
-  const blob = await new Promise((yes, no) => { try { c.toBlob((b) => (b ? yes(b) : no(Error("no picture"))), "image/png"); } catch (e) { no(Error(`picture from another site in the card: ${e.message}`)); } });
+  let blob; try { drawCard(c.getContext("2d"), w, h, { ...card, art: card.art && !blank(card.art) ? card.art : null }, look); blob = await new Promise((r) => c.toBlob(r, "image/png")); } catch (e) { throw e.name === "SecurityError" ? Error(`picture from another site in the card: ${e.message}`) : e; }
+  if (!blob) throw Error("no picture");
   const slug = String(card.game).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "result"; return new File([blob], `${slug}-${shape}.png`, { type: "image/png" });
 }
 ```
 
 - Picture and writing lie **side by side**, never on top of each other. Then the writing can be read with every picture, without shadows and outlines.
 - `wide` for links and chats, `square` for most networks, `tall` for stories. In the wide shape there is room for two of the numbers, so put the most important first.
-- **`snap(canvas)` right after drawing, in the same frame.** A moment later a WebGL picture is empty. `snap` then gives `null` and the card does without a picture. For pixel art add `pixels: true` to the card.
+- **`snap(canvas)` right after drawing, in the same frame.** A moment later a WebGL picture is empty. `makeCard` notices a picture of one single colour and does without it. For pixel art add `pixels: true` to the card.
 - `focus: { x: 0.5, y: 0.8 }` says which part of the picture must stay when it is cut to shape: usually the player.
 - Only pictures of your own go into the game canvas. One from another site without permission locks the canvas, and no picture can be saved any more.
 - What the card says must be true for a stranger: name of the game, number **with its word** ("1,200 points"). No address in the picture if it could change. Nothing that spoils the solution of a daily puzzle.
@@ -131,37 +131,50 @@ export async function hand(way, file, text = "") {                              
 export async function copyText(text) { try { await navigator.clipboard.writeText(text); return "done"; } catch { return "failed"; } }
 ```
 
+```js
+// picture.js: the window with the finished picture. Works on its own, also from a result screen you already have
+import { ways, hand } from "./share.js";
+const WORDS = { share: "Share", copy: "Copy picture", save: "Save picture", close: "Close", copied: "Copied", saved: "Look in your downloads. Nothing there? Hold or right-click the picture.", failed: "That did not work here. Hold or right-click the picture to save it.", none: "The picture could not be made.", making: "Making the picture…" };
+export function showPicture(file, { alt = "", line = "", words = {}, host = document.body } = {}) {      // file: from makeCard, finished or still on its way
+  const t = { ...WORDS, ...words }, from = document.activeElement, make = (tag, text = "") => Object.assign(document.createElement(tag), { textContent: text }), box = make("dialog"), note = make("p", t.making), row = make("div"), close = make("button", t.close); let url;
+  box.className = "result-picture"; row.className = "result-row"; note.setAttribute("role", "status"); close.type = "button"; close.autofocus = true; row.append(close); box.append(note, row); host.append(box);
+  for (const type of ["keydown", "keyup", "pointerdown", "pointerup", "click"]) box.addEventListener(type, (e) => e.stopPropagation());      // the game behind it hears nothing
+  box.addEventListener("close", () => { URL.revokeObjectURL(url); box.remove(); if (from?.isConnected) from.focus({ preventScroll: true }); }); close.onclick = () => box.close(); box.showModal();
+  Promise.resolve(file).then((f) => {
+    if (!box.isConnected) return; const img = make("img"), can = ways(f); img.src = url = URL.createObjectURL(f); img.alt = alt; box.prepend(img); note.textContent = "";
+    for (const w of ["share", "copy", "save"]) if (can[w]) { const b = make("button", t[w]); b.type = "button"; b.onclick = async () => { const r = await hand(w, f, line); note.textContent = r === "failed" ? t.failed : r === "done" ? { copy: t.copied, save: t.saved }[w] ?? "" : ""; if (r === "failed") { b.remove(); close.focus(); } }; close.before(b); }
+  }, (e) => { console.warn(e); note.textContent = t.none; }); return box;
+}
+```
+
 The browser allows sharing and copying only right after a tap. If the picture is made only then, the time may be over. That is why the screen begins with it as soon as the round is over.
 What is allowed depends on where the game runs. Inside another page sharing is mostly forbidden, copying often, and saving can be blocked **without any error**. So the picture itself is always visible: holding or right-clicking it works nearly everywhere.
+`showPicture(file, { alt, line, words, host })` needs nothing from step 5. `file` may still be on its way.
 
 ## Step 5: the screen
 
 ```js
 // screen.js: the result on the screen: calm for a moment, counts up, and "Play again" never pressed by accident
-import { makeCard } from "./card.js"; import { ways, hand } from "./share.js";
-const WORDS = { again: "Play again", picture: "Share picture", share: "Share", copy: "Copy picture", save: "Save picture", close: "Close", copied: "Copied", saved: "Look in your downloads. Nothing there? Hold or right-click the picture.", failed: "That did not work here. Hold or right-click the picture to save it.", making: "Making the picture…" };
-export function createResult(root, { onAgain, wait = 600, words = {} }) {
+import { makeCard } from "./card.js"; import { showPicture } from "./picture.js";
+const WORDS = { again: "Play again", picture: "Share picture", back: "Back" };
+export function createResult(root, { onAgain, onBack, wait = 600, words = {} }) {
   const t = { ...WORDS, ...words }, el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; }, held = new Set(); let run = 0, stop = () => {};
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
-  addEventListener("keydown", (e) => { held.add(e.code); if (root.hidden || root.querySelector("dialog[open]")) return; if (root.dataset.open !== "yes") { if (["Enter", "Space"].includes(e.code)) e.preventDefault(); stop(); } else if (e.repeat && ["Enter", "Space"].includes(e.code)) e.preventDefault(); }, true);
+  addEventListener("keydown", (e) => { held.add(e.code); if (root.hidden || root.querySelector("dialog[open]")) return; if (root.dataset.open !== "yes") { if (["Enter", "Space"].includes(e.code)) e.preventDefault(); stop(); } else if (e.repeat && ["Enter", "Space"].includes(e.code)) e.preventDefault(); else if (e.code === "Escape" && onBack && !e.repeat) { e.preventDefault(); leave(onBack); } }, true);
   addEventListener("keyup", (e) => held.delete(e.code), true); addEventListener("blur", () => held.clear());
+  const leave = (then) => { run++; root.hidden = true; then(); };
   function show({ value, show: text, headline = "", stats = [], card, line = "", shape = "wide", look }) {
-    const id = ++run, score = el("p", { className: "score" }), say = el("p", { className: "say", textContent: headline }), again = el("button", { type: "button", textContent: t.again, className: "again" }), picture = card && el("button", { type: "button", textContent: t.picture });
+    const id = ++run, score = el("p", { className: "result-score" }), say = el("p", { className: "result-say", textContent: headline }), again = el("button", { type: "button", textContent: t.again, className: "result-again" }), picture = card && el("button", { type: "button", textContent: t.picture }), back = onBack && el("button", { type: "button", textContent: t.back }), buttons = [again, picture, back].filter(Boolean);
     const list = el("dl", {}, ...stats.map(([k, v]) => el("div", {}, el("dt", { textContent: k }), el("dd", { textContent: v }))));
-    root.replaceChildren(el("h2", { textContent: card?.game ?? "" }), score, say, list, el("div", { className: "row" }, again, ...(picture ? [picture] : [])));
+    root.replaceChildren(el("h2", { textContent: card?.game ?? "" }), score, say, list, el("div", { className: "result-row" }, ...buttons));
     score.setAttribute("aria-hidden", "true"); say.setAttribute("role", "status"); say.setAttribute("aria-label", `${text(value)}. ${headline}`); root.hidden = false; root.dataset.open = "";
     let from = performance.now(), done = calm.matches; stop = () => { if (performance.now() - from > 150) done = true; }; root.onpointerdown = () => stop();
     const count = (now) => { if (id !== run) return; const k = done ? 1 : Math.min(1, (now - from) / 900); score.textContent = text(k === 1 ? value : Math.round(value * (1 - (1 - k) ** 3))); if (k < 1) requestAnimationFrame(count); }; score.textContent = text(done ? value : 0); requestAnimationFrame(count);
-    for (const b of [again, picture]) if (b) b.setAttribute("aria-disabled", "true");
-    const free = () => { if (id !== run) return; if (performance.now() - from < wait || held.has("Enter") || held.has("Space")) return setTimeout(free, 50); root.dataset.open = "yes"; for (const b of [again, picture]) b?.removeAttribute("aria-disabled"); again.focus({ preventScroll: true }); }; free();
-    const ready = () => root.dataset.open === "yes" && id === run; again.addEventListener("click", () => { if (!ready()) return; run++; root.hidden = true; onAgain(); });
+    for (const b of buttons) b.setAttribute("aria-disabled", "true");
+    const free = () => { if (id !== run) return; if (performance.now() - from < wait || held.has("Enter") || held.has("Space")) return setTimeout(free, 50); root.dataset.open = "yes"; for (const b of buttons) b.removeAttribute("aria-disabled"); again.focus({ preventScroll: true }); }; free();
+    const ready = () => root.dataset.open === "yes" && id === run; again.addEventListener("click", () => { if (ready()) leave(onAgain); }); back?.addEventListener("click", () => { if (ready()) leave(onBack); });
     if (!picture) return; const file = makeCard(card, shape, look); file.catch(() => {});       // begins now, so it is finished when somebody asks for it
-    picture.addEventListener("click", async () => {
-      if (!ready()) return; const note = el("p", { textContent: t.making }), row = el("div", { className: "row" }), box = el("dialog", {}, note, row), close = el("button", { type: "button", textContent: t.close }); close.setAttribute("autofocus", ""); note.setAttribute("role", "status"); row.append(close); root.append(box); box.showModal();
-      let url; box.addEventListener("close", () => { URL.revokeObjectURL(url); box.remove(); picture.focus({ preventScroll: true }); }); close.onclick = () => box.close();
-      let f; try { f = await file; } catch { note.textContent = t.failed; return; } if (!box.isConnected) return; url = URL.createObjectURL(f); box.prepend(el("img", { src: url, alt: `${card.game}: ${card.score}. ${card.headline ?? ""}` })); note.textContent = "";
-      const can = ways(f); for (const w of ["share", "copy", "save"]) if (can[w]) { const b = el("button", { type: "button", textContent: t[w] }); b.onclick = async () => { const r = await hand(w, f, line); note.textContent = r === "failed" ? t.failed : r === "done" ? { copy: t.copied, save: t.saved }[w] ?? "" : ""; if (r === "failed") b.remove(); }; close.before(b); }
-    });
+    picture.addEventListener("click", () => { if (ready()) showPicture(file, { alt: `${card.game}: ${card.score}. ${card.headline ?? ""}`, line, words, host: root }); });
   }
   return { show, hide() { run++; root.hidden = true; } };
 }
@@ -170,7 +183,8 @@ export function createResult(root, { onAgain, wait = 600, words = {} }) {
 - **"Play again" is the first button, has the focus, and works after 0.6 s**, but only when Enter and Space have been let go. Whoever still hammers the jump button sees their result.
 - **Counting up ends with any key or tap** and is left out for people who asked for less motion. It is decoration; nobody waits for it.
 - Screen readers get one sentence with the final number, not every step of the counting.
-- `words` holds the labels of all buttons for other languages.
+- `onBack` adds a button to the title or the map, and Escape does the same. Without it the only way out of the result is another round.
+- `words` holds the labels of all buttons for other languages, those of the picture window as well.
 
 The page and a small game that uses all of it:
 
@@ -181,10 +195,10 @@ The page and a small game that uses all of it:
   canvas { position: absolute; inset: 0; width: 100%; height: 100% }
   #result { position: absolute; inset: 0; overflow: auto; display: grid; align-content: safe center; justify-items: center; gap: 10px; padding: 16px; background: #0b1020e6; text-align: center }
   #result[hidden] { display: none } #result > :not(dialog) { margin: 0 } #result h2 { font-size: 18px }
-  .score { font-size: clamp(40px, 14vmin, 88px); font-weight: 800; line-height: 1; color: #ffd166; font-variant-numeric: tabular-nums }
-  .say { font-size: 20px } dl { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 24px } dt { color: #c9d3ea } dd { margin: 0; font-weight: 700; font-size: 20px }
-  .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px } button { min-height: 48px; padding: 0 20px; border: 2px solid #c9d3ea; border-radius: 10px; background: none; color: inherit; font: inherit }
-  .again { background: #ffd166; border-color: #ffd166; color: #14213d; font-weight: 700 } button[aria-disabled=true] { opacity: .45 } button:focus-visible { outline: 3px solid #fff; outline-offset: 3px }
+  .result-score { font-size: clamp(40px, 14vmin, 88px); font-weight: 800; line-height: 1; color: #ffd166; font-variant-numeric: tabular-nums }
+  .result-say { font-size: 20px } dl { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 24px } dt { color: #c9d3ea } dd { margin: 0; font-weight: 700; font-size: 20px }
+  .result-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px } button { min-height: 48px; padding: 0 20px; border: 2px solid #c9d3ea; border-radius: 10px; background: none; color: inherit; font: inherit }
+  .result-again { background: #ffd166; border-color: #ffd166; color: #14213d; font-weight: 700 } button[aria-disabled=true] { opacity: .45 } button:focus-visible { outline: 3px solid #fff; outline-offset: 3px }
   dialog { max-width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 24px); box-sizing: border-box; padding: 14px; border: 0; border-radius: 12px; background: #1c2742; color: inherit } dialog::backdrop { background: #000a } dialog img { display: block; margin: 0 auto 10px; max-width: 100%; max-height: 50dvh } dialog p:empty { display: none }
 </style>
 <canvas id="view"></canvas><section id="result" aria-label="Result" hidden></section>
@@ -216,7 +230,17 @@ addEventListener("keydown", (e) => { if (/^Arrow/.test(e.key) && !s.over) e.prev
 start(); requestAnimationFrame(frame); globalThis.demo = { get s() { return s; }, end, result, get art() { return art; } };
 ```
 
-**An existing game:** find the one place where a round ends (there are often two: lost and won). Put the picture aside there or at the best moment, read the old best, `judge`, save, `result.show`. Start the new round in `onAgain` with the same function as the first one. Stop the game's own keys while the result is open.
+**An existing game** has one of two forms:
+
+- **No result, or only a line of text:** use all of it. Find the one place where a round ends, read the old best, `judge`, save, `result.show`. Start the new round in `onAgain` with the same function as the first one. A game that has its own "press jump to start again" must lose it: while the result is open, jump, tap and gamepad do nothing in the game.
+- **A result screen of its own that people like:** keep it. Take `judge` and `headline` for the sentence, begin with `makeCard` when the screen opens, and add one button that calls `showPicture`.
+
+In both cases:
+
+- **Take the picture before the numbers are drawn on it.** Otherwise the card shows the score twice, and the one in the picture is older. In `draw`, that is the line above the one that writes the score.
+- **Take one at the start and replace it at better moments,** always into the same canvas: `art = snap(view, art ?? undefined)`. One copy takes about 0.1 ms. "Better" is something the game knows already: most things falling at once, just over an obstacle, a long run. Not at the very end, when the field may have been cleared.
+- **Games with levels:** the goals are the points for the stars of this level, the label says which level, and there is a picture only after a win. A best of 0 in the save means "never won", so hand over `null`.
+- The style of the page may reach the new window (`dialog button { width: 100% }`). Look at it once.
 
 ## Step 6: check the card with the worst texts
 
@@ -225,7 +249,7 @@ start(); requestAnimationFrame(frame); globalThis.demo = { get s() { return s; }
 import { SHAPES, LOOK, drawCard } from "./card.js";
 const light = (hex) => { const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
 const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-export const HARD = { plain: {}, "long name": { name: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" }, "joined signs": { name: "👨‍👩‍👧‍👦🏳️‍🌈👩🏽‍🚀".repeat(8) }, Arabic: { name: "عبد الرحمن بن محمد", headline: "أفضل نتيجة جديدة! 120 أكثر من قبل" }, Japanese: { headline: "自己ベスト更新！前回より120点アップしました", name: "さくら" }, German: { headline: "Neuer persönlicher Geschwindigkeitsrekord, 12.345 besser als vorher" }, "huge score": { score: "1,234,567,890,123" }, zero: { score: "0" }, below: { score: "-12" }, "long time": { score: "12:59:59.99" }, "nothing extra": { headline: "", name: "", stats: [], label: "" } };
+export const HARD = { plain: {}, "long name": { name: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" }, "joined signs": { name: "👨‍👩‍👧‍👦🏳️‍🌈👩🏽‍🚀".repeat(8) }, Arabic: { name: "عبد الرحمن بن محمد", headline: "أفضل نتيجة جديدة! 120 أكثر من قبل" }, Japanese: { headline: "自己ベスト更新！前回より120点アップしました", name: "さくら" }, Chinese: { headline: "新紀錄！比之前多了 1,200 分，再接再厲挑戰下一個目標" }, German: { headline: "Neuer persönlicher Geschwindigkeitsrekord, 12.345 besser als vorher" }, "huge score": { score: "1,234,567,890,123" }, zero: { score: "0" }, below: { score: "-12" }, "long time": { score: "12:59:59.99" }, "nothing extra": { headline: "", name: "", stats: [], label: "" } };
 export function checkCard(card, { look = {}, seen = 360, least = 11, cases = HARD } = {}) {
   const c = { ...LOOK, ...look }, rows = [], problems = [], g = document.createElement("canvas").getContext("2d");
   for (const [shape, [w, h]] of Object.entries(SHAPES)) for (const art of [card.art, null]) for (const [name, change] of Object.entries(cases)) {
@@ -246,7 +270,7 @@ import { checkCard, HARD } from "./cardcheck.js";
 const { problems } = checkCard({ game: "Star catcher", score: "12,450", label: "points", headline: "New best! 1,200 better than before", stats: [["Longest run", "14"], ["Missed", "3"], ["Time", "1:23.45"]], name: "Robin", art });
 ```
 
-It draws every shape with and without a picture, eleven times each: a name of 40 W, joined emoji, Arabic, Japanese, a long German sentence, thirteen digits, zero, below zero, twelve hours, nothing extra. It reports what is cut off, leaves its field, overlaps, is paler than 4.5 to 1, or is smaller than 11 px when the card is seen 360 px wide in a chat. Only a player's name may be cut. Add the longest sentences of your own languages to `cases`.
+It draws every shape with and without a picture, twelve times each: a name of 40 W, joined emoji, Arabic, Japanese, Chinese, a long German sentence, thirteen digits, zero, below zero, twelve hours, nothing extra. It reports what is cut off, leaves its field, overlaps, is paler than 4.5 to 1, or is smaller than 11 px when the card is seen 360 px wide in a chat. Only a player's name may be cut. Add the longest sentences of your own languages to `cases`.
 
 It measures boxes, not beauty. **Look at one card of every shape yourself**, once at the size of a thumb.
 
@@ -257,7 +281,7 @@ It measures boxes, not beauty. **Look at one card of every shape yourself**, onc
 | Always "Exactly your best" | Saved before judged | Read, judge, save |
 | "New record" with the same time | Compared finer than shown | `unit` |
 | The result flashes by | A held key presses the button | The wait of step 5, also in your own buttons |
-| The picture is black or missing | WebGL canvas read too late | `snap` directly after drawing |
+| The card has no picture | WebGL canvas read too late, `blank` has sorted it out | `snap` directly after drawing |
 | "Tainted canvases may not be exported" | A picture from another site | Put it next to the game |
 | The writing has another font than the game | Font not loaded yet | `makeCard` waits for it; give the name of the font in `look.font` |
 | "Share" is missing | Not allowed there, or a computer without it | Right so: only what works is offered |
