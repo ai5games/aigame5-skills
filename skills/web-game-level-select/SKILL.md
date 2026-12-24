@@ -60,7 +60,7 @@ export function createProgress(levels, { key = "levels", store, ahead = 1, best 
 - Only the end of a level calls `finish`. Losing calls nothing.
 - `opened` tells you what is new: show it ("Cave is open!"), or nobody notices.
 - **Old saves with numbers:** once, on loading, while `done` is still empty, turn number 7 into the id that level 7 had in the version that wrote the save, then `merge`.
-- Old saves that only say "open up to world 4": `merge` the levels that worlds 2 to 4 `need`, with one star each, then `start` the first level of world 4. Without that `start` the player is sent back to level 1.
+- Old saves that only say "open up to world 4": `merge` the levels listed in `needs` of worlds 2 to 4, with one star each, then `start` the first level of world 4. Without that `start` the player is sent back to level 1.
 - The same level always has the same content. If it is drawn at random each time, stars and best scores compare different things: give every drawn version an id of its own.
 - Cloud saves: `merge(saveFromCloud.done)` keeps the better result of each level. More in `web-game-save`.
 - For games against the clock `best: "low"`.
