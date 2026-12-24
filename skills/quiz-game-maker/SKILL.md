@@ -37,6 +37,7 @@ So most of this skill is about the questions, and only a little about the screen
 | `source`, `checked` | Where a person can look it up, and when that was last done |
 | `until` | Date after which the fact may be wrong: records, office holders, "largest", prices |
 | `accept` | Typed answers only: other spellings that count, such as `["USA", "United States"]` |
+| `image` | Picture or sound file, if the question needs one. The same question text with another file is another question |
 | `last` | `true` keeps the final wrong answer at the bottom, for "None of these" |
 
 ## Step 2: get the facts right
@@ -46,13 +47,15 @@ So most of this skill is about the questions, and only a little about the screen
    questions with mixed options. Let it answer, or say "two could be right" or "not sure".
 3. **Look up every disagreement** in the source, plus a sample of 1 in 10 where both agree: two sessions of the same
    AI can share the same mistake.
-4. **Delete** what stays in doubt. A smaller, correct set is the better game.
+4. **Check every `why` in the source too.** The blind pass cannot see it. In a test set of 35 questions all answers were right, but 2 explanations were wrong.
+5. **Delete** what stays in doubt. A smaller, correct set is the better game.
 
 Say in the summary how many were looked up by whom. If nobody opened a source, the status is
 "not fact-checked", not "checked by AI".
 
 - Ask for facts that have one answer. "The best", "the most famous" and "the first" need a source and a
   definition: first in what sense?
+- Quiz added to an existing game: check the facts the game already shows. One said "2021-Present" about a president who had left office.
 - Every wrong answer must be clearly wrong, and still tempting: same kind of thing, same period, same size.
 - Do not copy questions from shows, books or websites. Facts are free, their wording is not. Open question sets
   have licences (some require credit and the same licence for your set): read them first.
@@ -82,7 +85,9 @@ export function checkBank(bank, { today = new Date().toISOString().slice(0, 10) 
     if (!q.id || ids.has(q.id)) say(q, "id missing or used twice"); ids.add(q.id);
     if (!q.ask || !q.right) { say(q, "question or answer missing"); continue; }
     const mine = words(q.ask);
+    if (q.image && asked.some(([o]) => o.image === q.image && plain(o.ask) === plain(q.ask))) say(q, "same picture and question twice");
     for (const [other, w] of asked) {                                                // the same question in other words
+      if (q.image !== other.image) continue;                                         // "Who is this?" with another picture
       const both = [...mine].filter((x) => w.has(x)).length, alike = plain(q.ask) === plain(other.ask) ? 1 : both / (mine.size + w.size - both || 1), same = plain(other.right) === plain(q.right);
       if (same ? alike >= 0.4 : alike >= 0.75) say(q, same ? "same question as " + other.id : "almost the same as " + other.id + ", other answer: check both");
     }
@@ -120,15 +125,15 @@ smallest or largest just as often.
 // round.js: seen = ids in the order they were asked, oldest first; save it with the player's progress.
 export function makeRound(bank, { count = 10, seen = [], rng = Math.random } = {}) {
   const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-  const when = new Map(seen.map((id, i) => [id, i])), left = shuffle(bank), out = [], topics = {};
+  const when = new Map(seen.map((id, i) => [id, i])), left = shuffle(bank), out = [], topics = {}; let said = "";                         // said = everything this round has already told the player
   for (let i = 0; i < Math.min(count, bank.length); i++) {
     const want = 1 + (2 * i) / Math.max(1, count - 1); let best = 0, low = Infinity;               // from level 1 to level 3
     left.forEach((q, k) => {
       const old = when.has(q.id) ? 100 + when.get(q.id) / seen.length * 100 : 0;                    // new ones first, then those asked longest ago
-      const cost = old + 4 * Math.abs((q.level ?? 2) - want) + 2 * (topics[q.topic] ?? 0) + (out.at(-1)?.topic === q.topic ? 3 : 0);
+      const cost = old + 4 * Math.abs((q.level ?? 2) - want) + 2 * (topics[q.topic] ?? 0) + (out.at(-1)?.topic === q.topic ? 3 : 0) + (q.right.length > 2 && said.includes(q.right.toLowerCase()) ? 6 : 0);
       if (cost < low) { low = cost; best = k; }
     });
-    const [q] = left.splice(best, 1); topics[q.topic] = (topics[q.topic] ?? 0) + 1;
+    const [q] = left.splice(best, 1); topics[q.topic] = (topics[q.topic] ?? 0) + 1; said += ` ${q.ask} ${q.right} ${q.why ?? ""}`.toLowerCase();
     const wrong = q.wrong ?? [], fixed = q.last ? wrong.slice(-1) : [], options = [...shuffle([q.right, ...(q.last ? wrong.slice(0, -1) : wrong)]), ...fixed];
     out.push({ ...q, options, rightIndex: options.indexOf(q.right) });
   }
@@ -141,6 +146,9 @@ export function secondsFor(q, { think = 6 } = {}) {
 }
 ```
 
+In a set about a few people or places, questions give each other away: the explanation of one names the answer of the next. `makeRound` avoids that
+as far as the set allows. If you have fewer than about four questions per possible answer, write more, or ask about more things.
+
 A question may be answered **once**, and two things break that rule in practice: a double tap, and a finger that was
 already on its way when the next question appeared.
 
@@ -149,12 +157,14 @@ already on its way when the next question appeared.
 export function createQuiz(questions, { now = () => performance.now(), seconds = () => 20, guardMs = 350, points = (share) => 100 + Math.round(50 * share) } = {}) {
   let i = 0, state = questions.length ? "ask" : "over", since = now(), picked = null, score = 0; const log = [];
   const limit = () => seconds(questions[i]) * 1000, left = () => (limit() === Infinity ? Infinity : Math.max(0, limit() - (now() - since)));
-  function close(choice) {
-    const q = questions[i], right = choice === q.rightIndex, share = limit() === Infinity ? 0 : left() / limit(), gained = right ? points(share) : 0;
-    picked = choice; score += gained; state = "shown"; log.push({ id: q.id, picked: choice === null ? null : q.options[choice], right, ms: Math.round(now() - since), gained }); since = now();
+  function close(choice, right = choice === questions[i].rightIndex, said = questions[i].options?.[choice] ?? null) {
+    const q = questions[i], share = limit() === Infinity ? 0 : left() / limit(), gained = right ? points(share) : 0;
+    picked = choice; score += gained; state = "shown"; log.push({ id: q.id, picked: said, right, ms: Math.round(now() - since), gained }); since = now();
   }
   return {
     answer(choice) { if (state !== "ask" || now() - since < guardMs || !(choice in questions[i].options)) return false; if (left() <= 0) { close(null); return false; } close(choice); return true; },
+    settle(right, said) { if (state !== "ask" || now() - since < guardMs) return false; if (left() <= 0) { close(null, false, said); return false; } close(null, right, said); return true; },   // typed answers: after judgeTyped
+    overrule() { const a = log.at(-1); if (state !== "shown" || !a || a.right || a.picked === null) return false; a.right = a.overruled = true; a.gained = points(0); score += a.gained; return true; },   // "I was right"
     next() { if (state !== "shown" || now() - since < guardMs) return false; i++; picked = null; since = now(); state = i < questions.length ? "ask" : "over"; return true; },
     tick() { if (state === "ask" && left() <= 0) close(null); },
     view: () => ({ state, number: i + 1, of: questions.length, question: questions[i] ?? null, picked, left: state === "ask" ? left() : 0, share: state === "ask" ? (limit() === Infinity ? 1 : left() / limit()) : 0, score, log }),
@@ -189,22 +199,30 @@ export function typos(a, b) {                                                   
   }
   return d[a.length][b.length];
 }
-// others: real answers that must not count as a typo, such as every other country in a quiz about countries
+// others: the other questions (or plain names) whose answers must not count as a typo, such as every other country in a quiz about countries
 export function judgeTyped(input, q, others = []) {
   const said = bare(input); if (!said) return "wrong";
   const good = [q.right, ...(q.accept ?? [])], number = toNumber(q.right);
   if (/^\D{0,3}-?\d[\d.,'\s]*\D{0,12}$/.test(q.right) && !Number.isNaN(number)) return toNumber(input) === number || good.some((g) => bare(g) === said) ? "right" : "wrong";   // 1912 is not a typo of 1812
   if (good.some((g) => bare(g) === said)) return "right";
-  if (others.some((o) => bare(o) === said)) return "wrong";
-  const digits = (x) => x.replace(/\D/g, "");
-  const off = Math.min(...good.map((g) => { const b = bare(g); if (digits(b) !== digits(said)) return 2; const allowed = /[^\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\d]/u.test(b) ? 0 : b.length > 8 ? 2 : b.length > 4 ? 1 : 0, t = typos(said, b); return t <= allowed ? 0 : t <= allowed + 1 && b.length > 4 ? 1 : 2; }));
+  const rivals = others.filter((o) => typeof o === "string" || (o !== q && (!o.id || o.id !== q.id))).flatMap((o) => (typeof o === "string" ? [o] : [o.right, ...(o.accept ?? [])])).map(bare).filter((o) => !good.some((g) => bare(g) === o));
+  if (rivals.includes(said)) return "wrong";
+  const digits = (x) => x.replace(/\D/g, ""), slack = (b) => (/[^\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\d]/u.test(b) ? 0 : b.length > 8 ? 2 : b.length > 4 ? 1 : 0);
+  const off = Math.min(...good.map((g) => { const b = bare(g); if (digits(b) !== digits(said)) return 2; const allowed = slack(b), t = typos(said, b); return t <= allowed ? 0 : t <= allowed + 1 && b.length > 4 ? 1 : 2; }));
+  const near = Math.min(...good.map((g) => typos(said, bare(g))));
+  if (off === 0 && rivals.some((o) => typos(said, o) <= Math.min(slack(o), near + 1))) return "close";          // fits another answer just as well: ask for more
   return ["right", "close", "wrong"][off];
 }
 ```
 
-- Pass `others`: Iran is one letter from Iraq, Slovakia is close to Slovenia. Every right answer of the same topic is a good start.
+- Pass `others`: Iran is one letter from Iraq, Slovakia is close to Slovenia. Pass all questions of the same topic, so that their `accept` lists count too:
+  in a test game "Bush Sr" was taken for a typo of "Bush Jr", and "George Bush" was right for both. Now the first is wrong and the second asks for more.
+- `accept` needs what people really type: last names, initials, short forms. If a name fits two answers, put it in neither list.
+- Remove words that anybody may add before you judge, such as "President" or "the city of".
 - Do not judge while an input method is still composing (`event.isComposing`), or Enter sends half a Chinese or Japanese word.
-- Add a button "I was right" after a "wrong". It costs nothing in a solo game and shows which spellings are missing.
+- With `createQuiz`: "close" shows "almost, try again" and changes nothing; otherwise `quiz.settle(result === "right", text)`. Give more time, such as
+  `secondsFor(q, { think: 15 })`: typing on a phone is slow. Focus the field without scrolling, and check the page with the keyboard open.
+- Add a button "I was right" after a "wrong" (`quiz.overrule()`). It costs nothing in a solo game and shows which spellings are missing.
 
 ## Step 6: let the answers judge the questions
 
