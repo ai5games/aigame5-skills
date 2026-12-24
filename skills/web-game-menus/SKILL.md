@@ -50,19 +50,22 @@ dialog cannot be clicked or focused, and screen readers know what is going on.
 // menus.js: a stack of <dialog> elements. The game runs only while the stack is empty.
 export function createMenus({ onChange = () => {}, actions = {}, root = document } = {}) {
   const stack = [], held = new Set(), $ = (id) => root.querySelector(`dialog#${id}`); let padWait = false;
-  const top = () => stack.at(-1) ?? null, tell = () => onChange(stack.length > 0, top()?.d.id ?? null);
+  const top = () => stack.at(-1) ?? null, early = () => performance.now() - top().at < Number(top().d.dataset.wait ?? 0), tell = () => onChange(stack.length > 0, top()?.d.id ?? null);
   const first = (d) => (d.querySelector("[autofocus]:not(:disabled)") ?? d.querySelector("button:not(:disabled),input:not(:disabled),select,a[href]"))?.focus();
   function open(id) {
     const d = $(id); if (!d) throw Error("no dialog: " + id); if (stack.some((s) => s.d === d)) return false;
     if (!d.dataset.ready) { d.dataset.ready = "1"; d.addEventListener("cancel", (e) => { e.preventDefault(); if (top()?.d === d) back(); }); d.addEventListener("close", () => { const i = stack.findIndex((s) => s.d === d); if (i >= 0 && !d.open) drop(i); }); d.addEventListener("click", click); }
-    stack.push({ d, from: document.activeElement }); d.showModal(); first(d); tell(); return true;
+    stack.push({ d, from: document.activeElement, at: performance.now() }); d.showModal(); first(d); tell(); return true;
   }
   function drop(i) { const gone = stack.splice(i); for (const s of gone.reverse()) if (s.d.open) s.d.close(); const f = gone.at(-1).from; if (f?.isConnected && f !== document.body) f.focus({ preventScroll: true }); padWait = true; tell(); }   // whatever closes it, the stack stays right
-  function back() { if (!stack.length || (stack.length === 1 && "root" in top().d.dataset)) return false; drop(stack.length - 1); return true; }   // data-root: the title screen has no way back
+  function run(act, b) { if (!actions[act]) throw Error("no action: " + act); actions[act](b); }
+  function back() {                                                                    // data-root: no way back (title). data-on-back: an action instead (game over, back to the title)
+    if (!stack.length || "root" in top().d.dataset || early()) return false; const act = top().d.dataset.onBack; if (act) run(act); else drop(stack.length - 1); return true;
+  }
   function closeAll() { if (stack.length) drop(0); }
-  function click(e) { const b = e.target.closest("button,a"); if (!b || !e.currentTarget.contains(b)) return; const { back: isBack, open: to, do: act } = b.dataset; if (isBack !== undefined) back(); else if (to) open(to); else if (act) { if (!actions[act]) throw Error("no action: " + act); actions[act](b); } }
+  function click(e) { const b = e.target.closest("button,a"); if (!b || !e.currentTarget.contains(b) || early()) return; const { back: isBack, open: to, do: act } = b.dataset; if (isBack !== undefined) back(); else if (to) open(to); else if (act) run(act, b); }
   // Keys that belong to a menu never reach the game, not even their repeats after the menu has closed.
-  addEventListener("keydown", (e) => { if (stack.length) { held.add(e.code); if (e.code === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) back(); } return; } if (held.has(e.code)) { if (e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); } else held.delete(e.code); } }, true);
+  addEventListener("keydown", (e) => { if (stack.length) { held.add(e.code); if (e.repeat && /Enter|Space/.test(e.code) && e.target.closest?.("button,a")) e.preventDefault(); if (e.code === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) back(); } return; } if (held.has(e.code)) { if (e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); } else held.delete(e.code); } }, true);
   addEventListener("keyup", (e) => { held.delete(e.code); }, true); addEventListener("blur", () => held.clear());
   return {
     open, back, closeAll, get isOpen() { return stack.length > 0; }, get top() { return top()?.d ?? null; },
@@ -75,6 +78,14 @@ export function createMenus({ onChange = () => {}, actions = {}, root = document
 - The browser reports `close` a moment late. A dialog that was opened again in the meantime must stay open: that is what `!d.open` is for.
 - Create the menus **before** the game adds its own key listeners, and let the game skip its input while `menus.isOpen`.
 - When a menu opens, also forget the keys the player is holding, or the hero runs on after "Resume": clear your set of pressed keys in `onChange`.
+
+The game over screen needs care the other way round: the player is still hammering the jump button when it appears, and would press "Play again" without
+ever seeing the result. `data-wait` ignores everything for that many milliseconds:
+
+```html
+<dialog id="over" data-wait="600" data-on-back="title" aria-labelledby="over-t"><h2 id="over-t">Game over</h2><p id="result"></p>
+  <button data-do="play" autofocus>Play again</button><button data-do="title">Title</button></dialog>
+```
 
 ## Step 3: arrow keys and gamepad
 
@@ -116,6 +127,7 @@ export function createNav(menus, { onStart = () => {} } = {}) {
 
 - Show the focus clearly: `:focus-visible { outline: 3px solid gold; outline-offset: 3px }`. Focus moved by code after a mouse click may not match `:focus-visible`,
   so mark `:focus` too while a gamepad is in use.
+- A press on a gamepad does not count as a tap for the browser: it unlocks neither sound nor fullscreen. Say "press a key or click for sound" if that is all the player has used.
 - A gamepad is invisible to the page until one of its buttons is pressed. The mapping above holds for `mapping === "standard"`. The button on the right (1) is "back" here;
   on Nintendo pads the letters are swapped, so show the position or a picture, not "A" or "B".
 
@@ -173,8 +185,11 @@ export function createSettings(defs, { key = "settings", store, apply = () => {}
 ## Step 6: put together
 
 ```js
-const keys = new Set(), menus = createMenus({ onChange: (open) => { keys.clear(); if (!open) last = performance.now(); }, actions: { quit() { menus.closeAll(); toTitle(); } } });
-const stop = autoPause(menus, { playing: () => state === "play" }), nav = createNav(menus, { onStart: () => (menus.isOpen ? menus.back() : stop()) });
+let state = "title", last = 0; const keys = new Set();
+const menus = createMenus({ onChange: (open) => { keys.clear(); if (!open) last = performance.now(); }, actions: { play() { menus.closeAll(); reset(); state = "play"; }, title: toTitle, quit: toTitle } });
+function toTitle() { menus.closeAll(); state = "title"; menus.open("title"); }                 // also once at the start
+function gameOver() { state = "over"; document.querySelector("#result").textContent = `Score ${score}`; menus.open("over"); }
+const stop = autoPause(menus, { playing: () => state === "play" }), nav = createNav(menus, { onStart: () => (menus.isOpen ? menus.back() || document.activeElement?.click() : stop()) });     // Start on the title screen plays
 addEventListener("keydown", (e) => { if (!menus.isOpen) keys.add(e.code); }); addEventListener("keyup", (e) => keys.delete(e.code));
 function frame(t) { nav.poll(); if (!menus.isOpen) { update(Math.min(0.05, (t - last) / 1000), keys, menus.pad(navigator.getGamepads()[0])); last = t; } draw(); requestAnimationFrame(frame); }
 ```
@@ -192,11 +207,12 @@ Set `display` on `dialog[open]` only: `dialog { display: flex }` makes a closed 
 1. **Without a mouse:** open the page, play, pause, change a setting, quit and play again. Once with the keyboard only, once with a gamepad only.
 2. **Back:** from the deepest screen press Esc again and again. One step each time, focus returns to the button you came from, and the last press resumes the game.
 3. **No leaks:** close the menu with Enter, Space, Esc and the gamepad while the same button means "jump" in the game. No jump, also when it is held.
-4. **Nothing moves** behind the menu: note score, time and positions, wait 10 seconds, compare. No jump in time afterwards.
-5. **Leaving:** other tab, other window, Esc in fullscreen, Esc with pointer lock, gamepad unplugged. Paused every time, and never resumed by itself.
-6. **Settings:** each has an effect at once and after a reload. Nonsense in the storage gives the normal values.
-7. **Embedded:** run the game in `<iframe sandbox="allow-scripts">`. Menus work, settings may be forgotten, no error.
-8. **Small:** 360 x 640 and 640 x 360. Everything in reach, by scrolling if need be, buttons at least 44 px high.
+4. **Dying while hammering:** lose while pressing jump as fast as you can, and once with Enter held down. The result stays on screen, Esc there leads to the title.
+5. **Nothing moves** behind the menu: note score, time and positions, wait 10 seconds, compare. No jump in time afterwards.
+6. **Leaving:** other tab, other window, Esc in fullscreen, Esc with pointer lock, gamepad unplugged. Paused every time, and never resumed by itself.
+7. **Settings:** each has an effect at once and after a reload. Nonsense in the storage gives the normal values.
+8. **Embedded:** run the game in `<iframe sandbox="allow-scripts">`. Menus work, settings may be forgotten, no error.
+9. **Small:** 360 x 640 and 640 x 360. Everything in reach, by scrolling if need be, buttons at least 44 px high.
 
 ## Output format
 

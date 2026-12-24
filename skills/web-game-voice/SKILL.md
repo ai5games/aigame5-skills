@@ -150,7 +150,7 @@ export function devicePlayer({ lang = "en-US", rate = 1, volume = 1 } = {}) {
 
 - **The device's voice is not part of Web Audio.** Your volume slider, mute and ducking do not reach it: pass `volume`, and lower the music in `onBusy`.
 - It goes on in a hidden tab. That is why `pause` exists.
-- It needs a tap first, like all sound. Say something from the start button.
+- It needs a tap first, like all sound. Say something from the start button. A press on a gamepad does not count.
 - `l.say` is for words the voice gets wrong: `{ text: "Lv. 3", say: "level three" }`.
 - No voice for the language is normal, not an error. Chinese is not chosen by "nearly the same": a Mandarin voice reading Cantonese teaches the wrong thing.
 - One long text is cut off on some devices. Send one sentence at a time.
@@ -182,7 +182,7 @@ export function createSubtitles(box) {
 }
 ```
 
-- On by default: many people play without sound. At least 18 px, light text on a dark box, not over the controls.
+- On by default: many people play without sound. At least 18 px, light text on a dark box, not over the controls. If the player's figure lives at the bottom, put them at the top.
 - Two lines at most. Name the speaker if there is more than one.
 - Never put information only in the voice.
 
@@ -192,8 +192,14 @@ export function createSubtitles(box) {
 const clips = clipPlayer(ctx, voiceGain), device = devicePlayer({ lang: "en-US" }), subs = createSubtitles(document.querySelector("#subs"));
 const voice = createVoice({ players: [clips, device], onText: subs.show, onBusy: (v) => music?.hush(v) });      // hush: web-game-music
 clips.load(LINES).then((failed) => failed.length && console.warn("voice clips missing", failed));
-document.addEventListener("visibilitychange", () => voice.pause(document.hidden || menuOpen));
+const quiet = () => voice.pause(document.hidden || (state === "play" && menus.isOpen));      // the pause menu, not the game over screen
+document.addEventListener("visibilitychange", quiet);                                         // and call quiet() whenever a menu opens or closes
+function gameOver() { state = "over"; voice.stop(); menus.open("over"); voice.say({ id: "end", text: `You got ${score} points.`, priority: 3, within: 5 }); }
+function setVoice(v) { device.set({ volume: v / 100 }); voiceGain.gain.value = v / 100; voice.mute(v === 0); }      // the slider: 0 leaves the subtitles
 ```
+
+`menus` stands for whatever knows whether a menu is open (`web-game-menus`). The game over screen is a menu as well: if it silences the voice, the result is
+not heard until the next round has begun. Set `state` before you open it. `voice.stop()` comes first, or the last warning is still read out after the player has lost. An open `<dialog>` lies above the subtitles and darkens them, so write the result into the dialog too.
 
 Mixing recorded and device voices in one game sounds broken. Leave `device` out if you have clips for (nearly) everything; the subtitle is the better stand-in.
 
@@ -205,11 +211,12 @@ Put a "Voice" volume and a "Subtitles" switch in the settings, apart from music 
 2. **Never two at once:** fire ten lines within a second. Never two at a time, and those that waited longer than `within` are not heard at all.
 3. **Interrupt:** a warning (3) cuts a remark (1) at once. A remark never cuts anything.
 4. **Pause menu and hidden tab:** silent at once. An important line starts again afterwards, a remark does not.
-5. **Restart in the middle of a line:** the old line is gone, subtitle included.
-6. **Without voice:** muted, clips blocked, no voice for the language. Subtitles still come, one after the other.
-7. **Longest line** at 360 px wide: at most two lines at a time, nothing over the controls.
-8. **On a real phone:** first line after the first tap, with the ring switch both ways. Mark it NOT CHECKED if you have no phone.
-9. A person listens to **every** line once, with the text in view.
+5. **Game over:** the result is heard while the game over screen is open, and nothing from before.
+6. **Restart in the middle of a line:** the old line is gone, subtitle included.
+7. **Without voice:** muted, clips blocked, no voice for the language. Subtitles still come, one after the other.
+8. **Longest line** at 360 px wide: at most two lines at a time, nothing over the controls.
+9. **On a real phone:** first line after the first tap, with the ring switch both ways. Mark it NOT CHECKED if you have no phone.
+10. A person listens to **every** line once, with the text in view.
 
 ## Output format
 
