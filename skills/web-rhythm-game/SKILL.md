@@ -25,7 +25,7 @@ moved by frames and drift, the press is measured when the frame is drawn, and Bl
 ## Step 2: one clock, and it is the song
 
 ```js
-// clock.js: time in the song as the player HEARS it. offset: seconds this player taps late, from step 3.
+// clock.js: time in the song as the player HEARS it. offset: seconds the sound arrives later than the browser believes, from step 3.
 export function createSongClock(ctx, { offset = 0 } = {}) {
   let src = null, zero = null, held = 0, last = -Infinity;                             // zero: context time at which second 0 of the song leaves the program
   function audible(perf) {                                                              // which context time comes out of the speaker at this performance.now()?
@@ -34,22 +34,23 @@ export function createSongClock(ctx, { offset = 0 } = {}) {
   }
   return {
     play(buffer, out = ctx.destination, { from = 0, lead = 2 } = {}) {                  // lead: seconds of silence in which the first notes can already be seen
-      this.stop(); src = ctx.createBufferSource(); src.buffer = buffer; src.connect(out); const at = ctx.currentTime + lead + 0.05; src.start(at, Math.max(0, from)); zero = at - from; last = -Infinity; const me = src; return new Promise((r) => { me.onended = () => r(me === src); });      // true: played to the end
+      this.stop(); src = ctx.createBufferSource(); src.buffer = buffer; src.connect(out); const at = ctx.currentTime + lead + 0.05; src.start(at, Math.max(0, from)); zero = at - from; last = -Infinity; const me = src; return new Promise((r) => { me.onended = () => { const end = me === src; if (end) this.stop(); r(end); }; });      // true: played to the end
     },
-    time() { if (zero === null) return held; const t = audible(performance.now()) - zero; return (last = Math.max(last, t)); },        // for drawing: never runs backwards
+    time() { if (zero === null) return held; const t = audible(performance.now()) - zero - offset; return (last = Math.max(last, t)); },        // for drawing: never runs backwards
     at(e) { return zero === null ? held : audible(e.timeStamp || performance.now()) - zero - offset; },                                 // for judging: when the finger came down, not when the code noticed
     schedule: (songTime) => zero + songTime,                                            // for sounds that belong to a beat
     stop() { if (src) { held = this.time(); const s = src; src = null; zero = null; try { s.stop(); } catch { /* not started yet */ } } return held; },
-    set offset(v) { offset = v; }, get offset() { return offset; }, get running() { return zero !== null; },
+    set offset(v) { offset = v; last = -Infinity; }, get offset() { return offset; }, get running() { return zero !== null; },
   };
 }
 ```
 
+- The offset is in both, `time()` and `at()`. If only the judging is corrected, a note crosses the line 200 ms before a Bluetooth player hears it.
 - Position of a note: `y = hitLine - (note.t - clock.time()) * speed`. Never `y += speed`.
 - Everything that belongs to the beat comes from `clock.time()`: `beat = (time - first) * bpm / 60`.
 - Judge in the event itself with `clock.at(event)`. For a gamepad use `{ timeStamp: pad.timestamp }`.
 - `pointerdown` and `keydown`, never `click`. Ignore `event.repeat`. `touch-action: none` on the play field.
-- Create the context with `{ latencyHint: "interactive" }`, in the tap that starts the game.
+- Create the context with `{ latencyHint: "interactive" }` and call `ctx.resume()` in the tap that starts the game. A context created earlier is silent and its clock stands still.
 
 ## Step 3: let the player correct the delay
 
@@ -97,7 +98,7 @@ export function findTempo(buffer, { min = 70, max = 180 } = {}) {
   let best = { s: -1 }; for (const [w, lag] of peaks) for (let p = lag * 0.985; p <= lag * 1.015; p += (2 * lag) / n) for (let ph = 0; ph < p; ph += 1) { const s = comb(p, ph) * (w / peaks[0][0]) ** 0.5; if (s > best.s) best = { s, p, ph }; }
   for (const step of [0.25, 0.05]) { const o = best; for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) { const p = o.p + (i * step * o.p) / n, ph = o.ph + j * step * 2, s = comb(p, ph); if (s > best.s || (i === -4 && j === -4 && step === 0.25)) best = { s, p, ph }; } }
   const { p, ph } = best, parts = [0, 1, 2, 3].map((q) => { let top = [-1, 0]; for (let d = -p / 4; d < p / 4; d++) { const s = comb(p, ph + d, (q * n) / 4, ((q + 1) * n) / 4); if (s > top[0]) top = [s, d]; } return top[1] * hop; });
-  const bpm = 60 / (p * hop), first = (((ph * hop) % (60 / bpm)) + 60 / bpm) % (60 / bpm);
+  const bpm = 60 / (p * hop), period = 60 / bpm, late = (((ph * hop) % period) + period) % period, first = period - late < 0.012 ? 0 : late;      // just before the next beat: it is the beat at 0
   return { bpm: +bpm.toFixed(2), first: +first.toFixed(3), steady: Math.max(...parts) - Math.min(...parts) < 0.04, also: [+(bpm / 2).toFixed(2), +(bpm * 2).toFixed(2)] };
 }
 ```
@@ -155,7 +156,7 @@ export function createJudge(notes, { windows = WINDOWS } = {}) {
 }
 ```
 
-- Call `judge.update(clock.time() - clock.offset)` every frame.
+- Call `judge.update(clock.time())` every frame.
 - Show "early" or "late" beside anything that is not perfect. Without it nobody can improve.
 - Do not play a sound on each press: it comes late by the whole delay and makes players late too. Flash the lane at once instead. The song is the feedback.
 - Failing in the middle of a song is no fun for beginners: let them finish, and give stars at 60, 80 and 95 % of `final`.
@@ -165,25 +166,45 @@ export function createJudge(notes, { windows = WINDOWS } = {}) {
 
 ```js
 const ctx = new AudioContext({ latencyHint: "interactive" }), clock = createSongClock(ctx, { offset: saved.offset ?? 0 }), judge = createJudge(readChart(SONG)); let place = 0;
+const awake = async () => { await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 500))]); return ctx.state === "running"; };
+for (const type of ["pointerup", "keydown"]) addEventListener(type, () => { if (ctx.state !== "running") ctx.resume(); }, true);      // any click or key wakes the sound
+const start = async () => { if (!(await awake())) return askForTap(); place = 0; begin(); };      // called by the tap on "Play". A new round also needs a new judge
 const begin = (from = 0, lead = 2) => clock.play(buffer, ctx.destination, { from, lead }).then((end) => end && showResult(judge.score));
-function pause() { if (clock.running) place = clock.stop(); }                          // menu, hidden tab, lost focus
-function resume() { const from = Math.max(0, Math.min(place, SONG.length) - 1.5); begin(from, 1.5); }      // back a little, with time to get ready. Notes already judged stay judged
+function pause() { if (clock.running) place = Math.max(place, clock.stop()); }         // menu, hidden tab, lost focus. max: pausing again during the count-in must not go back further
+function resume() { ctx.resume(); const from = Math.max(0, Math.min(place, SONG.length) - 1.5); begin(from, 1.5); }      // back a little, with time to get ready. Notes already judged stay judged
 addEventListener("keydown", (e) => { const lane = KEYS.indexOf(e.code); if (lane >= 0 && !e.repeat && clock.running) { e.preventDefault(); show(judge.press(lane, clock.at(e))); } });
 field.addEventListener("pointerdown", (e) => { const r = field.getBoundingClientRect(); if (clock.running) show(judge.press(Math.floor(((e.clientX - r.left) / r.width) * LANES), clock.at(e))); });
-function frame() { if (clock.running) judge.update(clock.time() - clock.offset); draw(clock.time()); requestAnimationFrame(frame); }
+function frame() { if (clock.running) judge.update(clock.time()); draw(clock.time()); requestAnimationFrame(frame); }
 ```
 
 - Keys by position (`e.code`): D F J K for four lanes, so that both hands rest.
 - A hidden tab **must** pause: the song goes on there, but drawing does not.
+- A gamepad button does not unlock sound: `ctx.resume()` then waits forever and the game hangs. `askForTap` stays in the menu and says "click or press a key once".
 - Two fingers at once are two `pointerdown` events. Test chords on a touch screen.
+
+## Step 8: action games on the beat
+
+Running, jumping and fighting to the music need one thing more: the press and what it does are not at the same moment. The note is the moment to **press**. The obstacle arrives when the jump is at its highest.
+
+```js
+// action.js: everything is a function of the song time, nothing is counted up per frame. So it is right after a pause and at every frame rate
+export const jumpHeight = (t, pressed, { air = 0.42, high = 120 } = {}) => { const k = (t - pressed) / air; return k > 0 && k < 1 ? 4 * high * k * (1 - k) : 0; };      // pressed = clock.at(event)
+export const hazardX = (note, t, { player, speed, air = 0.42 }) => player + (note.t + air / 2 - t) * speed;                    // the obstacle is at the player half a jump after the press
+export const hop = (t, { bpm, first = 0, every = 1, high = 40, part = 0.5 }) => { const b = (t - first) * bpm / 60 / every, k = (b - Math.floor(b)) / part; return { step: Math.floor(b), height: k < 1 ? 4 * high * k * (1 - k) : 0 }; };      // enemies: step says which tile, height how far up
+```
+
+- **The judge decides, not the collision.** A press 0.13 s early counts as "ok", but the figure is landing when the obstacle comes. Let it pass whoever was judged, and let only a "miss" stumble.
+- Draw the mark for the press where the obstacle is at `note.t`: `player + air / 2 * speed`. Players look there, not at the figure.
+- `air` is shorter than the shortest gap between two notes: 0.42 s fits quarters up to 140 BPM.
+- A miss costs points, not the round. The song goes on.
 
 ## Verification
 
 1. **No drift:** clicks on every beat of the chart, laid over the song. As exact in the last 20 seconds as at the start.
 2. **Robot:** calls `press` at every `note.t`: 100 % perfect. With 60 ms added: all "good", and `late` says 0.06. With random errors of ±30 ms: still perfect.
 3. **Real events:** let the robot dispatch real key events in the browser during a whole song, with 30 % of the frames blocked for 100 ms. The accuracy hardly changes.
-4. **Calibration:** taps that are all 180 ms late give an offset of 0.18, and the same taps are perfect afterwards. Wild tapping is rejected.
-5. **Pause** in the middle, three times: notes and song still fit, no note is judged twice.
+4. **Calibration:** taps that are all 180 ms late give an offset of 0.18, and the same taps are perfect afterwards. With this offset a note is drawn on the line at the moment that `press` calls exact. Wild tapping is rejected.
+5. **Pause** in the middle, three times: notes and song still fit, no note is judged twice. Four pauses within two seconds: the song goes back 1.5 seconds, not eight.
 6. `checkChart` lists nothing.
 7. **People:** three persons who do not know the song play "easy" and reach 60 % at the second try.
 8. **Real devices:** one phone with its speaker, one with Bluetooth headphones after the test. Mark NOT CHECKED if you have none.
