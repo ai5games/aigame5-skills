@@ -45,6 +45,8 @@ skills directory your AI tool loads.
 | [`web-game-drag-and-drop`](skills/web-game-drag-and-drop/SKILL.md) | Inventories, cards and puzzle pieces for mouse, touch and keyboard, with a random test that nothing is lost or doubled |
 | [`web-game-random-maps`](skills/web-game-random-maps/SKILL.md) | Random dungeons, caves and platform courses, walked through by the thousand to prove that each can be finished |
 | [`web-game-dialogue`](skills/web-game-dialogue/SKILL.md) | Conversations with choices, conditions and typing effect, with a check that walks every answer and finds dead ends |
+| [`web-game-ambience`](skills/web-game-ambience/SKILL.md) | Rain, wind, sea, fire, caves and night made by code, changing with the place, measured for clicks, gaps and loudness |
+| [`web-game-minimap`](skills/web-game-minimap/SKILL.md) | Small map, big map, fog, markers, arrows to things out of sight and a line for the lost, compared with the real world |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
