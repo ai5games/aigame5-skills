@@ -63,7 +63,7 @@ export function createMenus({ onChange = () => {}, actions = {}, root = document
     if (!stack.length || "root" in top().d.dataset || early()) return false; const act = top().d.dataset.onBack; if (act) run(act); else drop(stack.length - 1); return true;
   }
   function closeAll() { if (stack.length) drop(0); }
-  function click(e) { const b = e.target.closest("button,a"); if (!b || !e.currentTarget.contains(b) || early()) return; const { back: isBack, open: to, do: act } = b.dataset; if (isBack !== undefined) back(); else if (to) open(to); else if (act) run(act, b); }
+  function click(e) { const b = e.target.closest("button,a"); if (!b || !stack.length || !e.currentTarget.contains(b) || early()) return; const { back: isBack, open: to, do: act } = b.dataset; if (isBack !== undefined) back(); else if (to) open(to); else if (act) run(act, b); }
   // Keys that belong to a menu never reach the game, not even their repeats after the menu has closed.
   addEventListener("keydown", (e) => { if (stack.length) { held.add(e.code); if (e.repeat && /Enter|Space/.test(e.code) && e.target.closest?.("button,a")) e.preventDefault(); if (e.code === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) back(); } return; } if (held.has(e.code)) { if (e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); } else held.delete(e.code); } }, true);
   addEventListener("keyup", (e) => { held.delete(e.code); }, true); addEventListener("blur", () => held.clear());

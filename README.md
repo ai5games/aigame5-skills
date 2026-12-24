@@ -49,6 +49,8 @@ skills directory your AI tool loads.
 | [`web-game-minimap`](skills/web-game-minimap/SKILL.md) | Small map, big map, fog, markers, arrows to things out of sight and a line for the lost, compared with the real world |
 | [`game-trailer`](skills/game-trailer/SKILL.md) | A trailer as MP4 with sound out of the game itself, filmed frame by frame, cut, captioned and checked |
 | [`web-game-waves`](skills/web-game-waves/SKILL.md) | Waves of enemies that rise and let up, appear in fair places, and are played by a program to find the unfair ones |
+| [`web-game-sound-maker`](skills/web-game-sound-maker/SKILL.md) | Coin, jump, explosion, door and more made from code, checked for sounds that are too much alike, with a listening page for people |
+| [`web-game-level-select`](skills/web-game-level-select/SKILL.md) | Level buttons or a path on a map, with stars, locks, progress that survives updates and a check that every level can be reached |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
