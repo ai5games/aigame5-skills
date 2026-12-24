@@ -89,7 +89,7 @@ export const SINGLES = {
 ```js
 // ambience.js: a place = { beds: { wind: 0.5 }, singles: { bird: [4, 12, 0.6] } }. Numbers: how much (0 to 1), or shortest and longest pause and how much
 import { noise } from "./noise.js"; import { BEDS, startBed } from "./beds.js"; import { SINGLES } from "./singles.js";
-export function createAmbience(ctx, out, { volume = 0.5, beds = BEDS, singles = SINGLES, random = Math.random } = {}) {
+export function createAmbience(ctx, out, { volume = 0.2, beds = BEDS, singles = SINGLES, random = Math.random } = {}) {
   const noises = Object.fromEntries(["white", "pink", "brown"].map((c, i) => [c, noise(ctx, c, { seconds: 7 + i * 1.3, random })])), door = ctx.createBiquadFilter(), main = ctx.createGain(), live = new Map(); door.type = "lowpass"; door.frequency.value = 20000; main.gain.value = volume; door.connect(main).connect(out);
   let place = { beds: {}, singles: {} }, vol = volume, quiet = 1, wall = 0; const due = new Map(), soft = (param, v, s, now = ctx.currentTime) => param.setTargetAtTime(v, now, Math.max(0.005, s / 4)), loud = (s) => soft(main.gain, vol * quiet * (1 - 0.4 * wall), s);
   return {
@@ -156,12 +156,26 @@ export async function listen(script, { seconds = 20, rate = 44100, phone = false
 
 **How loud:** the bed belongs 12 to 20 dB below a usual effect and about 6 to 10 dB below the music. If you notice it without paying attention to it, it is too loud. If nobody notices when it is switched off, it is too quiet.
 
+No number fits every game, because music and effects have levels of their own. So measure in the running game, with ambience, music and effects each going through a gain node of its own:
+
+```js
+// weigh.js: the usual loudness in dB of what passes a node, weighed like in listen.js
+export async function weigh(node, ms = 4000) {
+  const c = node.context, shelf = c.createBiquadFilter(), high = c.createBiquadFilter(), a = c.createAnalyser(), d = new Float32Array(8192), all = []; shelf.type = "highshelf"; shelf.frequency.value = 1500; shelf.gain.value = 4; high.type = "highpass"; high.frequency.value = 60; a.fftSize = 8192; node.connect(shelf); shelf.connect(high).connect(a);
+  for (const end = performance.now() + ms; performance.now() < end; await new Promise((r) => setTimeout(r, 120))) { a.getFloatTimeDomainData(d); all.push(d.reduce((s, v) => s + v * v, 0) / d.length); }
+  node.disconnect(shelf); all.sort((x, y) => x - y); return 10 * Math.log10(all[all.length >> 1] + 1e-12);
+}
+// volume that puts the ambience 8 dB below the music:  volume * 10 ** ((await weigh(musicOut) - 8 - await weigh(airOut)) / 20)
+```
+
+Do this in the place where the music is quietest and in the one where the ambience is loudest (storm, fire).
+
 ## Verification
 
-1. **Every place** through `listen` for 60 seconds, once more with `phone: true` (at most 12 dB less, or it cannot be heard there): `peak` below -6, and at the chosen volume the distance to effects and music as above.
+1. **Every place** through `listen` for 60 seconds, once more with `phone: true` (at most 12 dB less, or it cannot be heard there): `peak` below -6, and with `weigh` in the running game the distance to effects and music as above.
 2. **No gap** while changing: in the 10 seconds around `go`, no half second is more than 6 dB below the quieter of both places.
 3. **No click:** noise hides clicks, so test with an even tone: `listen(script, { beds: { a: [{ hum: 50, level: [1, 1], move: 5, gain: 0.3 }], b: ... } })`. During a change, a door and the end of a bed no two neighbouring samples are further apart than while nothing changes.
-4. **No pattern:** the bird does not come at equal intervals. Sort the pauses: the longest is at least twice the shortest.
+4. **No pattern:** the bird does not come at equal intervals. Sort the pauses between at least 30 of them: the longest is at least twice the shortest.
 5. **Does not grow:** 200 changes of place, wait until all have faded, `air.beds` holds only the present ones, and the game still runs smoothly.
 6. **Hidden tab, pause menu, slider at 0:** silent, or quieter, and back again.
 7. **Ears:** a person listens to each place for three minutes with closed eyes, on headphones and on a phone, and says where they are. NOT CHECKED if nobody did. Numbers cannot tell whether rain sounds like rain.

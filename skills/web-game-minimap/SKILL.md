@@ -58,7 +58,7 @@ A door that opens lets the player see further: call `look(x, y, true)` then. Whi
 The ground is painted once into its own canvas, one pixel for each cell, and only changed when something new is seen. Each frame then costs one `drawImage`.
 
 ```js
-// minimap.js: things = [{ x, y, kind, color, always, onlyInView, edge }] in cells, with fractions. me = { x, y, angle }, 0 points to the right
+// minimap.js: things = [{ x, y, kind, color, always, onlyInView, edge }] in cells, with fractions. always: before it is seen only its direction, at the rim. me = { x, y, angle }, 0 points to the right
 const COLORS = { floor: "#8fa3c8", wall: "#2c3654", old: "#5b6a8c", me: "#ffffff", line: "#0b1020" };
 const SHAPES = { goal: (c, r) => { for (let i = 0; i < 10; i++) { const a = (i * Math.PI) / 5 - Math.PI / 2, k = i % 2 ? r * 0.45 : r * 1.15; c.lineTo(Math.cos(a) * k, Math.sin(a) * k); } }, enemy: (c, r) => { c.moveTo(0, -r); c.lineTo(r, r * 0.8); c.lineTo(-r, r * 0.8); }, door: (c, r) => c.rect(-r * 0.8, -r * 0.8, r * 1.6, r * 1.6), key: (c, r) => { c.moveTo(0, -r); c.lineTo(r, 0); c.lineTo(0, r); c.lineTo(-r, 0); }, dot: (c, r) => c.arc(0, 0, r * 0.7, 0, 7) };
 export function sign(c, kind, x, y, r, color) { c.save(); c.translate(x, y); c.beginPath(); (SHAPES[kind] ?? SHAPES.dot)(c, r); c.closePath(); c.lineWidth = Math.max(2, r / 2.5); c.strokeStyle = COLORS.line; c.lineJoin = "round"; c.stroke(); c.fillStyle = color; c.fill(); c.restore(); }
@@ -68,12 +68,12 @@ export function createMinimap(map, fog, { colors = {} } = {}) {
   const at = (x, y) => Math.floor(y) * map.w + Math.floor(x), shown = (t) => !fog || t.always || (t.onlyInView ? fog.view[at(t.x, t.y)] : fog.seen[at(t.x, t.y)]);
   return { paint, ground, shown,
     // box = { x, y, w, h } on the canvas c, scale = pixels per cell, center = cell in the middle, turn = true: the way ahead points up
-    draw(c, box, { me, things = [], scale = 4, center = me, turn = false, way = null, round = false }) {
+    draw(c, box, { me, things = [], scale = 4, center = me, turn = false, way = null, round = false, avoid = [] }) {                                  // avoid = [[x, y], ...]: points on the canvas that the map must not hide
       const mx = box.x + box.w / 2, my = box.y + box.h / 2, rot = turn ? -me.angle - Math.PI / 2 : 0, cos = Math.cos(rot), sin = Math.sin(rot), put = (x, y) => { const a = (x - center.x) * scale, b = (y - center.y) * scale; return [mx + a * cos - b * sin, my + a * sin + b * cos]; }, places = [];
-      c.save(); c.beginPath(); if (round) c.arc(mx, my, Math.min(box.w, box.h) / 2, 0, 7); else c.rect(box.x, box.y, box.w, box.h); c.fillStyle = "#0b1020d9"; c.fill(); c.clip();
+      c.save(); if (avoid.some(([x, y]) => x > box.x - 24 && y > box.y - 24 && x < box.x + box.w + 24 && y < box.y + box.h + 24)) c.globalAlpha *= 0.3; c.beginPath(); if (round) c.arc(mx, my, Math.min(box.w, box.h) / 2, 0, 7); else c.rect(box.x, box.y, box.w, box.h); c.fillStyle = "#0b1020d9"; c.fill(); c.clip();
       c.save(); c.translate(mx, my); c.rotate(rot); c.scale(scale, scale); c.translate(-center.x, -center.y); c.imageSmoothingEnabled = false; c.drawImage(ground, 0, 0); c.restore();
       if (way?.length) { c.beginPath(); for (const [x, y] of way) c.lineTo(...put(x + 0.5, y + 0.5)); c.setLineDash([5, 5]); c.lineWidth = 3; c.strokeStyle = "#ffd24a"; c.stroke(); c.setLineDash([]); }
-      const r = Math.max(5, Math.min(9, scale * 0.9)), m = r + 3; for (const t of things) { if (!shown(t)) continue; let [x, y] = put(t.x, t.y); const dx = x - mx, dy = y - my, k = round ? (Math.min(box.w, box.h) / 2 - m) / (Math.hypot(dx, dy) || 1) : Math.min((box.w / 2 - m) / Math.abs(dx || 1e-9), (box.h / 2 - m) / Math.abs(dy || 1e-9)); if (k < 1) { if (!t.edge) continue; x = mx + dx * k; y = my + dy * k; } places.push({ t, x, y, out: k < 1 }); }      // edge: true stays at the rim when it is outside
+      const r = Math.max(5, Math.min(9, scale * 0.9)), m = r + 3; for (const t of things) { if (!shown(t)) continue; const secret = fog && t.always && !fog.seen[at(t.x, t.y)]; let [x, y] = put(t.x, t.y); const dx = x - mx, dy = y - my, k = round ? (Math.min(box.w, box.h) / 2 - m) / (Math.hypot(dx, dy) || 1) : Math.min((box.w / 2 - m) / Math.abs(dx || 1e-9), (box.h / 2 - m) / Math.abs(dy || 1e-9)); if (k < 1 || secret) { if (!t.edge && !secret) continue; x = mx + dx * k; y = my + dy * k; } places.push({ t, x, y, out: k < 1 || secret }); }      // edge: true stays at the rim when it is outside
       places.sort((a, b) => (a.t.kind === "goal") - (b.t.kind === "goal")); for (const p of places) sign(c, p.t.kind, p.x, p.y, p.out ? r * 0.8 : r, p.t.color);
       const [px, py] = put(me.x, me.y); c.translate(px, py); c.rotate(me.angle + rot); c.beginPath(); c.moveTo(r * 1.3, 0); c.lineTo(-r, r * 0.9); c.lineTo(-r * 0.5, 0); c.lineTo(-r, -r * 0.9); c.closePath(); c.lineWidth = 3; c.strokeStyle = C.line; c.stroke(); c.fillStyle = C.me; c.fill(); c.restore(); return places;
     } };
@@ -83,6 +83,8 @@ export function createMinimap(map, fog, { colors = {} } = {}) {
 - Call `paint()` only when `fog.look()` returns true, or when the world has changed.
 - **Turn or not?** North up is easier to learn by heart. Turning suits driving and first person. Offer it as a setting, not in the middle of the game.
 - Size: a fifth to a quarter of the shorter side of the screen, at least 96 px, away from thumbs (`mobile-touch-controls`). 20 to 30 cells across are enough.
+- It covers a part of the game. Give `avoid` the place of the player and of everything dangerous on the screen: the map fades when one of them comes under it. Better still, put it beside the picture where there is room.
+- **The same fog on the game.** If the screen shows a room that the map does not know yet, nobody trusts the map. Draw the world with `fog.seen` and `fog.view` too, or give `sight` the size of the screen.
 - Colours alone are not enough: every kind has its own shape. Floor and wall differ in brightness.
 
 ## Step 4: arrows to things out of sight
@@ -101,7 +103,7 @@ export function drawArrows(c, targets, view, screen, { most = 3, gap = 34 } = {}
 }
 ```
 
-An arrow points straight at the goal, not along the way. In a maze it leads against walls: use the line from step 5 there, or no arrow at all.
+An arrow points straight at the goal, not along the way. In a maze it leads against walls: use the line from step 5 there, or no arrow at all. The goal at the rim of the small map says the same: one of the two is enough.
 
 ## Step 5: the big map, and help for the lost
 
@@ -109,7 +111,7 @@ An arrow points straight at the goal, not along the way. In a maze it leads agai
 // bigmap.js: canvas in a dialog. Drag, wheel, two fingers, arrow keys, + and -. onTap gives the cell, for a flag of one's own
 import { createMinimap } from "./minimap.js";
 export function createBigMap(canvas, map, fog, get, { onTap = () => {} } = {}) {
-  const mini = createMinimap(map, fog), c = canvas.getContext("2d"), fingers = new Map(); let scale = 8, center = null, moved = 0, places = [];
+  let mini = createMinimap(map, fog); const c = canvas.getContext("2d"), fingers = new Map(); let scale = 8, center = null, moved = 0, places = [];
   const least = () => Math.min(canvas.clientWidth / map.w, canvas.clientHeight / map.h, 8), limit = () => { scale = Math.max(least(), Math.min(40, scale)); center.x = Math.max(0, Math.min(map.w, center.x)); center.y = Math.max(0, Math.min(map.h, center.y)); };
   function draw() { if (!center) return; const k = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight; if (canvas.width !== Math.round(w * k) || canvas.height !== Math.round(h * k)) { canvas.width = Math.round(w * k); canvas.height = Math.round(h * k); } limit(); c.setTransform(k, 0, 0, k, 0, 0); c.clearRect(0, 0, w, h); places = mini.draw(c, { x: 0, y: 0, w, h }, { ...get(), scale, center }); }
   const cell = (e) => { const b = canvas.getBoundingClientRect(); return { x: center.x + (e.clientX - b.left - b.width / 2) / scale, y: center.y + (e.clientY - b.top - b.height / 2) / scale }; }, zoom = (f, e) => { const p = e ? cell(e) : { ...center }; scale *= f; limit(); if (e) { const q = cell(e); center.x += p.x - q.x; center.y += p.y - q.y; } draw(); };      // what lies under the finger stays there
@@ -119,7 +121,8 @@ export function createBigMap(canvas, map, fog, get, { onTap = () => {} } = {}) {
   canvas.addEventListener("pointerup", (e) => { if (fingers.delete(e.pointerId) && !fingers.size && moved < 8) { const p = cell(e); if (p.x >= 0 && p.y >= 0 && p.x < map.w && p.y < map.h) onTap(p); draw(); } }); canvas.addEventListener("pointercancel", (e) => { fingers.delete(e.pointerId); moved = 99; });
   canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, e); }, { passive: false });
   canvas.addEventListener("keydown", (e) => { const step = 40 / scale, m = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key]; if (m) { center.x += m[0]; center.y += m[1]; draw(); } else if (e.key === "+" || e.key === "=") zoom(1.25); else if (e.key === "-") zoom(0.8); else return; e.preventDefault(); e.stopPropagation(); });
-  return { draw, open() { mini.paint(); const { me } = get(); center = { x: me.x, y: me.y }; scale = Math.max(8, least()); draw(); canvas.focus(); }, get places() { return places; }, get state() { return { scale, center: { ...center } }; } };
+  return { draw, load(m, f) { map = m; fog = f; mini = createMinimap(m, f); center = null; },                      // next level: load, never createBigMap again, or every drag counts twice
+    open() { mini.paint(); const { me } = get(); center = { x: me.x, y: me.y }; scale = Math.max(8, least()); draw(); canvas.focus(); }, get places() { return places; }, get state() { return { scale, center: { ...center } }; } };
 }
 ```
 
@@ -143,7 +146,7 @@ export function where(me, target, words = ["right", "below right", "below", "bel
 const fog = createFog(level, { sight: 7, saved: state.fog?.[level.seed] }), mini = createMinimap(level, fog);
 const things = () => [{ ...exit, kind: "goal", color: "#ffd24a", edge: true, always: true }, ...doors.map((d) => ({ ...d, kind: "door", color: d.color })), ...enemies.map((e) => ({ x: e.x, y: e.y, kind: "enemy", color: "#ff6b6b", onlyInView: true }))];
 function step() { if (fog.look(Math.floor(me.x), Math.floor(me.y))) mini.paint(); }
-function hud(c) { mini.draw(c, { x: W - 132, y: 12, w: 120, h: 120 }, { me, things: things(), scale: 5 }); drawArrows(c, [exitTarget], camera, { w: W, h: H }); }
+function hud(c) { mini.draw(c, { x: W - 132, y: 12, w: 120, h: 120 }, { me, things: things(), scale: 5, avoid: [onScreen(me), ...enemies.map(onScreen)] }); drawArrows(c, [exitTarget], camera, { w: W, h: H }); }
 const big = createBigMap(mapDialog.querySelector("canvas"), level, fog, () => ({ me, things: things() }));
 mapButton.onclick = () => { mapDialog.showModal(); big.open(); mapText.textContent = `Exit: ${where(me, exit).word}, about ${where(me, exit).steps} steps. ${Math.round(fog.share * 100)} % explored.`; };
 ```
@@ -156,11 +159,11 @@ mapButton.onclick = () => { mapDialog.showModal(); big.open(); mapText.textConte
 
 1. **Same as the world:** at 200 random places, the pixel of the map under each thing belongs to the cell on which it stands, with `turn` too.
 2. **Fog:** nothing behind a closed wall is ever `seen`. Walk through the whole level: `share` reaches 1.
-3. **Nothing given away:** list `things` that `shown` lets through at the start. Only the player and the direction of the goal.
+3. **Nothing given away:** at the start `draw` returns only the goal, with `out: true`, in both maps.
 4. **Arrows:** for 1000 random targets each lies inside the safe edge and points at its target. None while the target can be seen.
 5. **Saved:** save, load, same picture. A damaged text gives an empty map, no error.
 6. **Time:** drawing the small map takes under 1 ms, `look` under 2 ms on a slow phone.
-7. **Big map:** mouse, wheel, two fingers and keys. What lies under the finger stays under it. A tap sets the flag, dragging does not.
+7. **Big map:** mouse, wheel, two fingers and keys. What lies under the finger stays under it. A tap sets the flag, dragging does not. After three levels one drag still moves it once.
 8. **Seen in grey:** every kind can still be told apart.
 9. **People:** put somebody into the middle of a level and ask after five seconds: where are you, where to? NOT CHECKED if nobody was asked.
 
