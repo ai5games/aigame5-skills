@@ -34,7 +34,7 @@ Three files, only while testing. They have to stand **before every other script*
 ```html
 <script src="soundprobe.js"></script>
 <script src="causes.js"></script>
-<script src="panel.js"></script>   <!-- the box on the screen, for phones -->
+<script src="panel.js"></script>
 ```
 
 ```js
