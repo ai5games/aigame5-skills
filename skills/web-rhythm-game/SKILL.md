@@ -193,7 +193,7 @@ export const hazardX = (note, t, { player, speed, air = 0.42 }) => player + (not
 export const hop = (t, { bpm, first = 0, every = 1, high = 40, part = 0.5 }) => { const b = (t - first) * bpm / 60 / every, k = (b - Math.floor(b)) / part; return { step: Math.floor(b), height: k < 1 ? 4 * high * k * (1 - k) : 0 }; };      // enemies: step says which tile, height how far up
 ```
 
-- **The judge decides, not the collision.** A press 0.13 s early counts as "ok", but the figure is landing when the obstacle comes. Let it pass whoever was judged, and let only a "miss" stumble.
+- **The judge decides, not the collision.** A press 0.13 s early counts as "ok", but the figure is landing when the obstacle comes. So after any press that counted, the obstacle does no harm. Only a "miss" makes the figure stumble.
 - Draw the mark for the press where the obstacle is at `note.t`: `player + air / 2 * speed`. Players look there, not at the figure.
 - `air` is shorter than the shortest gap between two notes: 0.42 s fits quarters up to 140 BPM.
 - A miss costs points, not the round. The song goes on.
