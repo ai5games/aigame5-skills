@@ -51,6 +51,8 @@ skills directory your AI tool loads.
 | [`web-game-waves`](skills/web-game-waves/SKILL.md) | Waves of enemies that rise and let up, appear in fair places, and are played by a program to find the unfair ones |
 | [`web-game-sound-maker`](skills/web-game-sound-maker/SKILL.md) | Coin, jump, explosion, door and more made from code, checked for sounds that are too much alike, with a listening page for people |
 | [`web-game-level-select`](skills/web-game-level-select/SKILL.md) | Level buttons or a path on a map, with stars, locks, progress that survives updates and a check that every level can be reached |
+| [`web-game-boss-fight`](skills/web-game-boss-fight/SKILL.md) | Attacks as a table, warnings that match the harm, phases, and a search that finds attacks nobody can escape |
+| [`web-game-positional-sound`](skills/web-game-positional-sound/SKILL.md) | Hear where things are: left and right, distance, walls and doors, headphones, mono, signs for the eyes, measured at each ear |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
