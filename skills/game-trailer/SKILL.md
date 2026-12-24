@@ -103,7 +103,7 @@ export function mp4({ width, height, fps, video, avcC, audio }) {               
 ```
 
 ```js
-// film.js: shots = [{ from, seconds, text, focus, zoom, fit, card }]. from = second in the round. They are filmed in the order of the round and cut in the order of the list
+// film.js: shots = [{ from, seconds, text, textAt, focus, zoom, fit, card }]. from = second in the round. They are filmed in the order of the round and cut in the order of the list
 import { mp4 } from "./mp4.js";
 export function caption(g, W, H, words, middle = H > W ? 0.7 : 0.82) {                                                      // large, inside the part that no app covers with its buttons
   const lines = words.split("\n"), room = W * 0.84; let px = Math.round(Math.min(W, H) * 0.1); const set = () => (g.font = `900 ${px}px system-ui, "Noto Sans CJK TC", sans-serif`); set();
@@ -125,14 +125,19 @@ export async function film({ clock, picture, shots, width = 1280, height = 720, 
   const order = shots.map((s, i) => ({ ...s, i })).sort((a, b) => (a.card ? 1 : 0) - (b.card ? 1 : 0) || a.from - b.from); let gone = 0, all = 0; for (const s of order) all += s.seconds;
   for (const s of order) {
     if (!s.card) { if (s.from < clock.now - 0.02) throw new Error(`shot ${s.i + 1} starts before the one filmed earlier has ended`); while (clock.now < s.from - 1 / fps - 1e-6) { await tick(clock); await clock.one(); if (clock.step % 60 === 0) await clock.wait(0); } }
-    const n = Math.round(s.seconds * fps); for (let f = 0; f < n; f++) {
-      if (s.card) s.card(g, width, height, f / fps); else { for (let k = 0; k < 60 / fps; k++) { await tick(clock); await clock.one(); } place(g, width, height, await picture(), { ...s, focus: typeof s.focus === "function" ? s.focus() : s.focus }); }
-      if (s.text) caption(g, width, height, s.text, s.card ? 0.5 : undefined);
+    const n = Math.round(s.seconds * fps); let eye = null; for (let f = 0; f < n; f++) {
+      if (s.card) s.card(g, width, height, f / fps); else { for (let k = 0; k < 60 / fps; k++) { await tick(clock); await clock.one(); } const to = typeof s.focus === "function" ? s.focus() : s.focus ?? [0.5, 0.5]; eye = eye ? eye.map((v, i) => v + (to[i] - v) * Math.min(1, 6 / fps)) : to; place(g, width, height, await picture(), { ...s, focus: eye }); }
+      if (s.text) caption(g, width, height, s.text, s.textAt ?? (s.card ? 0.5 : undefined));
       const v = new VideoFrame(c, { timestamp: s.i * 1e9 + Math.round((f * 1e6) / fps), duration: Math.round(1e6 / fps) }); enc.encode(v, { keyFrame: f % (fps * 2) === 0 }); v.close();
       while (enc.encodeQueueSize > 8) await clock.wait(1); if (fail) throw fail; progress((gone += 1 / fps) / all);
     }
   }
   await enc.flush(); enc.close(); return mp4({ width, height, fps, video: done.flat(), avcC, audio: sound && (await aac(sound)) });
+}
+export async function scout({ clock, picture, seconds, tick = () => {}, wide = 160 }) {        // the round once without filming: one small picture for each second, to choose the shots from
+  const p0 = await picture(), high = Math.round((wide * p0.height) / p0.width), c = document.createElement("canvas"), g = c.getContext("2d"); c.width = wide * 8; c.height = Math.ceil(seconds / 8) * (high + 16); g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#fff"; g.font = "12px sans-serif";
+  for (let i = 0; i < seconds; i++) { for (let k = 0; k < 60; k++) { await tick(clock); await clock.one(); } const x = (i % 8) * wide, y = Math.floor(i / 8) * (high + 16); g.drawImage(await picture(), x, y, wide, high); g.fillText(clock.now.toFixed(1), x + 4, y + high + 12); await clock.wait(0); }
+  return c;
 }
 async function aac(buffer) {                                                                  // every encoder puts some silence in front: measure it with one click, the file then skips it
   const n = 12000, click = new AudioBuffer({ length: 24000, sampleRate: buffer.sampleRate, numberOfChannels: buffer.numberOfChannels }); for (let c = 0; c < click.numberOfChannels; c++) click.getChannelData(c)[n] = 1;
@@ -152,12 +157,14 @@ async function encode(buffer) {
 - **WebGL** works too: `picture` returns the canvas straight after the step, while its contents still exist.
 - HTML menus and HUD are not in the canvas. For the trailer that is mostly a gain. If the game is made of HTML elements, let browser automation call `filmClock.one()`, take a screenshot after each second step, and return these pictures from `picture`.
 - **Upright (720 x 1280)** is a film of its own, not the wide one with bars: `focus` follows the hero, `zoom` 1 to 1.5. Only when the whole width matters, use `fit: "blur"`.
-- `focus` as a function has to move slowly: keep the last value and go a tenth of the way each frame.
+- `focus: () => [hero.x / worldWidth, 0.5]` follows softly by itself. Without it everything at the sides is cut off, the hero too: a game of 540 x 760 loses a fifth of its width in 720 x 1280.
+- The caption must not lie on texts of the game ("3 in a row!"): move it with `textAt` (0 top, 1 bottom).
 
 ## Step 4: soundtrack
 
 ```js
 // soundtrack.js: puts every sound of the round where its picture ended up after the cut
+export const later = (ctx, at) => new Proxy(ctx, { get: (c, k) => (k === "currentTime" ? at : k === "state" ? "running" : k === "resume" ? async () => {} : typeof c[k] === "function" ? c[k].bind(c) : c[k]) });   // for sound functions without a start time: they get a context in which it is already that late
 export async function soundtrack({ shots, hits, play, music = null, level = 0.5, rate = 48000 }) {   // play(ctx, out, at, name, data): the game's own sound function, with a start time
   const seconds = shots.reduce((n, s) => n + s.seconds, 0), ctx = new OfflineAudioContext(2, Math.round(seconds * rate), rate), out = ctx.createGain(), bed = ctx.createGain(); out.connect(ctx.destination); bed.connect(ctx.destination); let at = 0, used = 0;
   for (const s of shots) { if (!s.card) for (const h of hits) if (h.at >= s.from && h.at < s.from + s.seconds) { play(ctx, out, at + h.at - s.from, h.name, h.data); used++; } at += s.seconds; }
@@ -167,7 +174,7 @@ export async function soundtrack({ shots, hits, play, music = null, level = 0.5,
 }
 ```
 
-The sounds are known only after a round has run. So run it once without filming (`await filmClock.run(20)`), keep `filmClock.hits`, reload, film with `sound`. Put cuts on the beat of the music where it costs nothing.
+The sounds are known only after a round has run. So run it once without filming (`scout` in step 3), keep `filmClock.hits`, reload, film with `sound`. Put cuts on the beat of the music where it costs nothing.
 
 ## Step 5: put together
 
@@ -175,13 +182,13 @@ The sounds are known only after a round has run. So run it once without filming 
 await filmClock.ready(() => game.started); filmClock.play(round);                               // the saved list from step 2
 const shots = [
   { from: 14, seconds: 3 }, { from: 5, seconds: 4, text: "Dig your own tunnels" }, { from: 22, seconds: 4 },
-  { seconds: 3, card: (g, W, H) => { g.drawImage(cover, 0, 0, W, H); }, text: "Mole Rush\naigame5.com" },
+  { seconds: 3, card: (g, W, H) => place(g, W, H, cover, { fit: "blur" }), text: "aigame5.com", textAt: 0.8 },      // the cover shows the title already
 ];
 const blob = await film({ clock: filmClock, picture: () => gameCanvas, shots, sound: (await soundtrack({ shots, hits, play, music })).buffer });
 Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "trailer.mp4" }).click();
 ```
 
-**Finding the moments:** run the round once, keep a small picture for every second, lay them side by side with their times, and choose from those.
+**Finding the moments:** `scout` runs the round once and returns a sheet with a picture for every second and its time. Choose from that. The same pass fills `filmClock.hits` for the soundtrack.
 
 **Size:** `bitrate` x seconds / 8. 6 Mbit/s for 15 seconds are 11 MB; for a limit of 8 MB take 4 Mbit/s. Pixel art and calm pictures need less.
 

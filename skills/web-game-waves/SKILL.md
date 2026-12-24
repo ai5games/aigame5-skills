@@ -32,7 +32,7 @@ Four kinds that ask for different things are worth more than ten that only diffe
 ```js
 // waves.js: the same seed and number always give the same wave
 export function rng(text) { let h = 1779033703 ^ text.length; for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 3432918353), h = (h << 13) | (h >>> 19); return () => { h = (h + 0x6d2b79f5) | 0; let t = Math.imul(h ^ (h >>> 15), 1 | h); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-export const RULES = { base: 6, step: 0.3, beat: [1, 1.15, 1.35, 0.75], pace: 0.9, sides: 4, crowd: 60 };   // beat: rise, rise, peak, breathe. pace: seconds that one threat takes a player
+export const RULES = { base: 6, step: 0.3, beat: [1, 1.15, 1.35, 0.75], pace: 0.9, gap: [0.25, 0.85], sides: 4, crowd: 60 };   // beat: rise, rise, peak, breathe. pace: seconds that one threat takes a player. gap: seconds between two of a group
 export function makeWave(n, kinds, seed = "waves", rules = {}) {                              // kinds = { walker: { threat: 1, from: 1 }, tank: { threat: 5, from: 8, most: 3 } }
   const R = { ...RULES, ...rules }, r = rng(`${seed}/${n}`), known = Object.entries(kinds).filter(([, k]) => k.from <= n), fresh = known.find(([, k]) => k.from === n && n > 1)?.[0] ?? null; if (!known.length) throw new Error(`no kind of enemy for wave ${n}`);
   let budget = R.base * (1 + (n - 1) * R.step) * (fresh ? 0.8 : R.beat[(n - 1) % R.beat.length]); const groups = [], used = {}; let at = 0, left = budget, side = Math.floor(r() * R.sides);
@@ -44,9 +44,9 @@ export function makeWave(n, kinds, seed = "waves", rules = {}) {                
   const parts = Math.min(4, 2 + Math.floor(n / 4)), share = parts === 2 ? [0.4, 0.6] : parts === 3 ? [0.25, 0.3, 0.45] : [0.2, 0.2, 0.25, 0.35], whole = left;   // the last group is the largest
   let before = null; share.forEach((s, i) => {
     const fit = known.map(([name]) => name).filter((k) => (kinds[k].most ?? Infinity) > (used[k] ?? 0) && kinds[k].threat <= whole * s * 1.5), pool = fit.length > 1 ? fit.filter((k) => k !== before) : fit.length ? fit : [known[0][0]];
-    const lead = fresh && i === parts - 1 && pool.includes(fresh) ? fresh : pool[Math.floor(r() * pool.length)]; before = lead; add(lead, whole * s, +(0.25 + r() * 0.6).toFixed(2));
+    const lead = fresh && i === parts - 1 && pool.includes(fresh) ? fresh : pool[Math.floor(r() * pool.length)]; before = lead; add(lead, whole * s, +(R.gap[0] + r() * (R.gap[1] - R.gap[0])).toFixed(2));
   });
-  const cheap = known.reduce((a, b) => (kinds[b[0]].most === undefined && (kinds[a[0]].most !== undefined || kinds[b[0]].threat < kinds[a[0]].threat) ? b : a))[0]; if (left >= kinds[cheap].threat * 0.5) add(cheap, left, 0.3);
+  const cheap = known.reduce((a, b) => (kinds[b[0]].most === undefined && (kinds[a[0]].most !== undefined || kinds[b[0]].threat < kinds[a[0]].threat) ? b : a))[0]; if (left >= kinds[cheap].threat * 0.5) add(cheap, left, R.gap[0]);
   const total = groups.reduce((s, g) => s + g.count, 0); let strength = 1; if (total > R.crowd) { strength = total / R.crowd; for (const g of groups) g.count = Math.max(1, Math.floor(g.count / strength)); }   // late waves: stronger, not endlessly more
   return { n, fresh, strength: +strength.toFixed(2), groups, threat: +(groups.reduce((s, g) => s + g.count * kinds[g.kind].threat, 0) * strength).toFixed(1), count: groups.reduce((s, g) => s + g.count, 0) };
 }
@@ -60,7 +60,7 @@ export function makeWave(n, kinds, seed = "waves", rules = {}) {                
 
 ```js
 // spawner.js: brings one wave after the other. Runs on the time of the game, so it stands still in the pause menu
-export function createSpawner({ wave, spawn, alive, most = 40, rest = 8, impatient = 12, on = () => {} }) {   // spawn(kind, side, strength, warned) returns false when there is no fair place now; alive() = number of living enemies
+export function createSpawner({ wave, spawn, alive, most = 40, rest = 8, impatient = 12, on = () => {} }) {   // spawn(kind, side, strength) returns false when there is no fair place now; alive() = number of living enemies
   let n = 0, now = null, state = "rest", clock = 0, wait = rest, queue = [], few = 0, called = false;
   const begin = () => { now = wave(++n); clock = 0; few = 0; called = false; state = "fight"; queue = now.groups.flatMap((g) => Array.from({ length: g.count }, (_, i) => ({ at: g.at + i * g.gap, kind: g.kind, side: g.side }))).sort((a, b) => a.at - b.at); on("start", now); };
   return {
@@ -88,12 +88,12 @@ export function createSpawner({ wave, spawn, alive, most = 40, rest = 8, impatie
 
 ```js
 // place.js: a fair place. view = what the player sees, world = the whole field, both { x, y, w, h }. free(x, y) = can an enemy stand there and get to the player?
-export function fairPlace({ view, world, player, side, free = () => true, random = Math.random, margin = 40, near = 200 }) {
+export function fairPlace({ view, world, player, side, sides = [0, 1, 2, 3], free = () => true, random = Math.random, margin = 40, near = 200 }) {
   const inside = (x, y, b, m = 0) => x >= b.x - m && x <= b.x + b.w + m && y >= b.y - m && y <= b.y + b.h + m, ok = (x, y) => inside(x, y, world) && Math.hypot(x - player.x, y - player.y) >= near && free(x, y);
-  for (const s of [side, (side + 1) % 4, (side + 3) % 4, (side + 2) % 4]) for (let i = 0; i < 12; i++) {        // 0 top, 1 right, 2 below, 3 left: first the side that was planned
+  for (const s of [side, (side + 1) % 4, (side + 3) % 4, (side + 2) % 4].filter((s) => sides.includes(s))) for (let i = 0; i < 12; i++) {        // 0 top, 1 right, 2 below, 3 left: first the side that was planned
     const out = margin * (1 + random()), a = random(), x = s === 1 ? view.x + view.w + out : s === 3 ? view.x - out : view.x + a * view.w, y = s === 0 ? view.y - out : s === 2 ? view.y + view.h + out : view.y + a * view.h; if (ok(x, y)) return { x, y, warn: 0 };
   }
-  for (let i = 0; i < 40; i++) { const x = world.x + random() * world.w, y = world.y + random() * world.h; if (ok(x, y)) return { x, y, warn: inside(x, y, view) ? 0.9 : 0 }; }   // whole field on the screen: with a mark on the ground first
+  if (sides.length === 4) for (let i = 0; i < 40; i++) { const x = world.x + random() * world.w, y = world.y + random() * world.h; if (ok(x, y)) return { x, y, warn: inside(x, y, view) ? 0.9 : 0 }; }   // whole field on the screen: with a mark on the ground first
   return null;                                                                                       // no fair place: try again later
 }
 ```
@@ -103,16 +103,17 @@ Flying enemies need no `free`. For walkers it has to ask whether there is a way:
 
 ## Step 5: let a program play them
 
-The game needs a version without drawing and sound that can be called step by step. It is the same code as in the game, not a copy with other numbers.
+The game needs a version without drawing and sound that can be called step by step: move its rules into a module of their own that reports events (`on("hurt")`) instead of drawing. It is the same code as in the game, not a copy with other numbers.
 
 ```js
 // survey.js: play(wave, { seed, skill }) plays ONE wave with full health and returns { won, seconds, lost }. lost = share of the health, 0 to 1 (1 = defeated). skill = 0 clumsy, 1 good
 const mid = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1], mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
-export function threats(kinds, play, { runs = 30, first = Object.keys(kinds)[0] } = {}) {      // how much each kind costs, compared with the first
-  const cost = (kind, count) => mean(Array.from({ length: runs }, (_, i) => play({ n: 0, strength: 1, groups: [{ at: 0, kind, count, gap: 0.3, side: i % 4 }] }, { seed: "threat" + i, skill: 0.5 }).lost));
-  let count = 2; while (cost(first, count) < 0.3 && count < 200) count = Math.ceil(count * 1.4); const goal = cost(first, count), out = {};   // so many of the first that it hurts, then: how many of the others hurt as much?
-  for (const kind of Object.keys(kinds)) { let lo = 0, hi = 1; while (cost(kind, hi) < goal && hi < 400) { lo = hi; hi *= 2; } while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cost(kind, m) < goal) lo = m; else hi = m; } const a = lo ? cost(kind, lo) : 0, b = cost(kind, hi); out[kind] = +(count / (lo + (b > a ? Math.min(1, Math.max(0, (goal - a) / (b - a))) : 1) * (hi - lo) || 1)).toFixed(2); }
-  return out;
+export function threats(kinds, play, { runs = 40, first = Object.keys(kinds)[0], many = 24 } = {}) {   // how much each kind costs, compared with the first
+  let gap = 0.8; const cost = (kind, count) => mean(Array.from({ length: runs }, (_, i) => play({ n: 0, strength: 1, groups: [{ at: 0, kind, count, gap, side: i % 4 }] }, { seed: "threat" + i, skill: 0.5 }).lost));
+  while (cost(first, many) < 0.3 && gap > 0.02) gap /= 1.4; const goal = cost(first, many), out = {};      // closer together until a group of the first kind hurts. Then: how many of the others, just as close, hurt as much?
+  if (goal < 0.1) throw new Error(`${many} x ${first} do no harm however close they come: can the player simply ignore them?`);
+  for (const kind of Object.keys(kinds)) { if (kind === first) { out[kind] = 1; continue; } let lo = 0, hi = 1; while (cost(kind, hi) < goal && hi < 200) { lo = hi; hi *= 2; } while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cost(kind, m) < goal) lo = m; else hi = m; } const a = lo ? cost(kind, lo) : 0, b = cost(kind, hi); out[kind] = +(many / (lo + (b > a ? Math.min(1, Math.max(0, (goal - a) / (b - a))) : 1) * (hi - lo) || 1)).toFixed(2); }
+  return { threat: out, gap: +gap.toFixed(3) };
 }
 export function survey(make, play, { waves = 20, runs = 20, longest = 90 } = {}) {
   const rows = [], problems = [];
@@ -136,7 +137,11 @@ The threat of a kind depends on how many come at once, so the number is an avera
 
 **Upgrades:** give the bot in wave `n` the weapon that an average player owns by then. Without it every late wave looks impossible.
 
-In order: measure `threats`, put them into the table, run `survey`, change `base` and `step` until the beginners' curve starts gently and good players lose between a third and two thirds of their health at the peaks. Then play it yourself: the program finds what is unfair, not what is dull.
+**The bot has to be as bad as people are.** A program that only reacts late still dodges perfectly. Let it overlook something now and then (at skill 0 every second danger, at 1 none). Then play wave 5 yourself three times: if you lose twice as much as the bot at 0.5, make it worse.
+
+In order: measure `threats`, put them into the table, run `survey`, change `base` and `step` (and `pace` and `gap`, see below) until the beginners' curve starts gently and good players lose between a third and two thirds of their health at the peaks. Then play it yourself: the program finds what is unfair, not what is dull.
+
+**Scrolling shooters and every game in which enemies pass by:** what counts there is how close together they come, not how many there are. With the usual rules everything is harmless. Take `{ sides: 1, pace: 0.2, gap: [0.08, 0.3] }`, `sides: [0]` in `fairPlace`, a `world` that reaches beyond the picture, and remove enemies that have flown past, or the wave never ends.
 
 ## Step 6: put together
 
