@@ -59,7 +59,9 @@ export function createProgress(levels, { key = "levels", store, ahead = 1, best 
 
 - Only the end of a level calls `finish`. Losing calls nothing.
 - `opened` tells you what is new: show it ("Cave is open!"), or nobody notices.
-- **Old saves with numbers:** once, on loading, turn number 7 into the id that level 7 had in the version that wrote the save, then `merge`.
+- **Old saves with numbers:** once, on loading, while `done` is still empty, turn number 7 into the id that level 7 had in the version that wrote the save, then `merge`.
+- Old saves that only say "open up to world 4": `merge` the levels that worlds 2 to 4 `need`, with one star each, then `start` the first level of world 4. Without that `start` the player is sent back to level 1.
+- The same level always has the same content. If it is drawn at random each time, stars and best scores compare different things: give every drawn version an id of its own.
 - Cloud saves: `merge(saveFromCloud.done)` keeps the better result of each level. More in `web-game-save`.
 - For games against the clock `best: "low"`.
 
@@ -122,7 +124,7 @@ export function createLevelSelect(box, progress, { size = 20, onPlay = () => {},
 button.lv { display: grid; place-content: center; justify-items: center; width: auto; min-height: 56px; margin: 0; padding: 4px; border: 2px solid #0000; border-radius: 12px; background: #2f6fd6; color: #fff; font: inherit; cursor: pointer; }
 .lv b { font-size: 20px; line-height: 1.1; } .lv-stars { min-height: 15px; font-size: 12px; line-height: 15px; letter-spacing: 1px; }
 button.lv-locked { background: #4a5163; color: #d5d9e4; } button.lv-now { border-color: #ffd24a; } .lv:focus { outline: 3px solid gold; outline-offset: 2px; }
-.lv-dots { display: flex; justify-content: center; } .lv-dots[hidden] { display: none; }
+.lv-dots { display: flex; flex-wrap: wrap; justify-content: center; } .lv-dots[hidden] { display: none; }
 button.lv-dot { width: 44px; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; display: grid; place-content: center; } .lv-dot::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: #8a93a8; } .lv-dot[aria-current="true"]::before { background: gold; }
 .lv-note { min-height: 1.4em; margin: 4px 0; text-align: center; }
 .lv-no { animation: lv-no 0.25s; } @keyframes lv-no { 25% { translate: -5px; } 75% { translate: 5px; } } @media (prefers-reduced-motion: reduce) { .lv-no { animation: none; } }
@@ -158,6 +160,7 @@ Call `layPath(select, progress)` after creating and after each `update()`. For y
 
 ```js
 // game.js
+// game.js
 import { createMenus } from "./menus.js"; import { createNav } from "./nav.js"; import { createProgress } from "./progress.js"; import { createLevelSelect } from "./grid.js";      // the first two: web-game-menus
 import { LEVELS } from "./list.js";
 const progress = createProgress(LEVELS, { ahead: 2 }), $ = (q) => document.querySelector(q); let playing = null;
@@ -182,6 +185,8 @@ export function levelDone(stars, score) {
 - "Play" on the title screen starts `progress.now()` directly. The level select is a second button.
 - With a title screen: take `data-root` away, so that "back" leads there.
 - Without `web-game-menus`: show and hide the box yourself and call `select.update()`, then `select.focus()`. Arrow keys work all the same, a gamepad does not.
+- Opened in the middle of a level: stop the clock, and let it go on from there if the player closes the screen without choosing. Opened from the result: closing leads back to the result.
+- During play show the same number as on the button (the place in the list plus one), not the number of the world.
 
 ## Verification
 

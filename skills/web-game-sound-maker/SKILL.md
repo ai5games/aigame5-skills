@@ -66,7 +66,7 @@ export function make(recipe, { rate = 44100, seed = 1 } = {}) {
 export function turn(recipe, { pitch = 0, length = 1, bright = 1 } = {}) {                 // pitch in semitones: "deeper", "shorter", "duller" as numbers
   const p = step(pitch), r = structuredClone(recipe); for (const l of r.layers) { for (const k of ["from", "to", "grain"]) if (l[k]) l[k] *= p; for (const k of ["at", "attack", "hold", "decay", "glide", "each"]) if (l[k]) l[k] *= length; l.decay ??= 0.15 * length; if (l.pass) { l.pass[1] *= p * bright; if (l.pass[2]) l.pass[2] *= p * bright; } else if (bright < 1) l.pass = ["low", 9000 * p * bright]; } if (r.echo) r.echo.after *= length; return r;
 }
-export function takes(recipe, n = 3, o = {}) { const w = recipe.vary ?? 0.4; return Array.from({ length: n }, (_, i) => { const r = seeded(i * 97 + 5), k = i ? r() * 2 - 1 : 0; return make(turn(recipe, { pitch: k * w, length: 1 + k * 0.12 * Math.min(1, w) }), { ...o, seed: i + 1 }); }); }      // the same thing happening again, not a copy
+export function takes(recipe, n = 3, o = {}) { const w = recipe.vary ?? 0.4; return Array.from({ length: w ? n : 1 }, (_, i) => { const r = seeded(i * 97 + 5), k = i ? r() * 2 - 1 : 0; return make(turn(recipe, { pitch: k * w, length: 1 + k * 0.12 * Math.min(1, w) }), { ...o, seed: i + 1 }); }); }      // the same thing happening again, not a copy. With vary: 0 one is enough
 export function toBuffer(ctx, x, rate = 44100) { const b = ctx.createBuffer(1, x.length, rate); b.copyToChannel(x, 0); return b; }
 export function toWav(x, rate = 44100) {                                                  // Uint8Array, 16 bit, one channel
   const d = new DataView(new ArrayBuffer(44 + x.length * 2)), s = (o, t) => [...t].forEach((c, i) => d.setUint8(o + i, c.charCodeAt(0))); s(0, "RIFF"); d.setUint32(4, 36 + x.length * 2, true); s(8, "WAVEfmt "); [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, x.length * 2, 4]].forEach(([o, v, b]) => (b === 4 ? d.setUint32(o, v, true) : d.setUint16(o, v, true))); s(36, "data"); x.forEach((v, i) => d.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true)); return new Uint8Array(d.buffer);
@@ -200,14 +200,14 @@ const sounds = createSounds(ctx, defs); sounds.play("coin");
 
 - `vary: 0` here, because `takes` already differ. Loudness is set by `createSounds` from `role`.
 - Without that skill: `const s = ctx.createBufferSource(); s.buffer = buffers[i]; s.connect(volume); s.start();`, with the volume at 0.2 to 0.3.
-- Make them once at the start, never while playing. 54 sounds took 0.2 seconds on a computer; a phone needs several times as long.
+- Make them once at the start, never while playing. The 40 sounds from these 18 recipes took 0.2 seconds on a computer; a phone needs several times as long.
 - **As files** for an engine: `new Blob([toWav(make(recipe))])`. In Node: `fs.writeFileSync("coin.wav", toWav(make(recipe)))`.
 
 ## Verification
 
 1. `judge(recipes).problems` is empty, or each one is wanted and explained.
 2. The same recipe gives the same numbers twice, and every sound begins and ends at zero.
-3. **Takes:** three of each `often` sound, all different, still the same thing.
+3. **Takes:** three of each sound whose `vary` is above 0, all different, still the same thing.
 4. **In the game:** every sound comes at its event, once. The busiest second as in `web-game-sounds`.
 5. **Muted:** everything a sound says can also be seen.
 6. **People:** two persons, one with the sliders, one with the guessing game: at least 16 of 20 right. On a phone speaker and on headphones. NOT CHECKED if nobody listened. Do not write that a sound is good, write what was measured.
