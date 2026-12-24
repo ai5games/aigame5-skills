@@ -55,6 +55,8 @@ skills directory your AI tool loads.
 | [`web-game-positional-sound`](skills/web-game-positional-sound/SKILL.md) | Hear where things are: left and right, distance, walls and doors, headphones, mono, signs for the eyes, measured at each ear |
 | [`web-game-replay`](skills/web-game-replay/SKILL.md) | Watch a round again, race against its ghost, share it as a short text, and find what makes the same round go differently |
 | [`web-game-loading`](skills/web-game-loading/SKILL.md) | A true loading bar, only what is needed first, broken lines and missing files survived, every file made to fail in every way |
+| [`web-game-no-sound`](skills/web-game-no-sound/SKILL.md) | Why a game is silent, crackles or lags: a probe that listens at the loudspeaker end and names the cause, also on a phone |
+| [`web-game-result-screen`](skills/web-game-result-screen/SKILL.md) | The end of a round: one true sentence, no accidental restart, and a result picture to share, tested with the worst texts |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
