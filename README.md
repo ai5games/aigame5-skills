@@ -43,6 +43,8 @@ skills directory your AI tool loads.
 | [`web-rhythm-game`](skills/web-rhythm-game/SKILL.md) | Games on the beat: a clock that follows what is heard, delay correction, tempo finding, text charts, fair judging |
 | [`web-game-sounds`](skills/web-game-sounds/SKILL.md) | Playing effects well: one loudness, variation, limits when much happens at once, loops, the mix, and a measured busiest second |
 | [`web-game-drag-and-drop`](skills/web-game-drag-and-drop/SKILL.md) | Inventories, cards and puzzle pieces for mouse, touch and keyboard, with a random test that nothing is lost or doubled |
+| [`web-game-random-maps`](skills/web-game-random-maps/SKILL.md) | Random dungeons, caves and platform courses, walked through by the thousand to prove that each can be finished |
+| [`web-game-dialogue`](skills/web-game-dialogue/SKILL.md) | Conversations with choices, conditions and typing effect, with a check that walks every answer and finds dead ends |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
