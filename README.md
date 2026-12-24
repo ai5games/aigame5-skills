@@ -39,6 +39,8 @@ skills directory your AI tool loads.
 | [`web-game-music`](skills/web-game-music/SKILL.md) | Music for browser games: loops without a gap, changes on the bar, layers, phones and hidden tabs, tunes made by code |
 | [`web-game-voice`](skills/web-game-voice/SKILL.md) | Spoken lines with subtitles: tidy clips, one line at a time, warnings that interrupt, the device's own voice, silence when paused |
 | [`web-game-menus`](skills/web-game-menus/SKILL.md) | Title, pause, settings and "are you sure?" screens for mouse, touch, keyboard and gamepad, with no key leaking into the game |
+| [`web-game-hud`](skills/web-game-hud/SKILL.md) | Score, lives, bars, timers, messages and floating points that fit every screen, with an automatic overlap and readability check |
+| [`web-rhythm-game`](skills/web-rhythm-game/SKILL.md) | Games on the beat: a clock that follows what is heard, delay correction, tempo finding, text charts, fair judging |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
