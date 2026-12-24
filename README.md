@@ -33,6 +33,8 @@ skills directory your AI tool loads.
 | [`puzzle-level-maker`](skills/puzzle-level-maker/SKILL.md) | Puzzle levels that are proved solvable, free of copies and sorted by measured difficulty |
 | [`two-players-one-screen`](skills/two-players-one-screen/SKILL.md) | Two people on one device: shared keyboard, gamepads, split touch, pass-the-device turns, a mirror test for fairness |
 | [`word-game-maker`](skills/word-game-maker/SKILL.md) | Word lists, letters in other languages, guess colouring, letter grids with enough words, typing |
+| [`idle-game-maker`](skills/idle-game-maker/SKILL.md) | Idle and clicker games: exact offline income, bulk prices, readable big numbers, prestige, a simulated player that checks the pace |
+| [`level-editor-and-share`](skills/level-editor-and-share/SKILL.md) | A tile level editor, and levels shared as a short code or link without a server |
 
 Every skill works with any engine; web games get the most concrete advice. Skills
 that touch publishing have a short "Publishing on AI Game5" section.
