@@ -98,21 +98,23 @@ export async function loadSounds(ctx, list, base = "sounds/") {                 
 Engine, rain, fire, a beam that keeps going.
 
 ```js
-// loops.js: call set() every frame with how loud it should be now. 0 fades out and ends it.
-export function createLoop(ctx, buffer, out, { fade = 0.08 } = {}) {
-  let src = null, g = null, lv = 0, rt = 1, held = false, want = [0, 1];
+// loops.js: call set() every frame with how loud it should be now. 1 is as loud as other sounds of this role, 0 fades out and ends it.
+import { measure, gainFor } from "./levels.js";
+export function createLoop(ctx, buffer, out, { fade = 0.08, role = "often" } = {}) {
+  if (!buffer) return { set() {}, pause() {}, on: false };                               // a missing file never stops the game
+  const base = gainFor(measure(buffer), role); let src = null, g = null, lv = 0, rt = 1, held = false, want = [0, 1];
   function set(level, rate = 1) {
-    want = [level, rate]; if (held) level = 0; const t = ctx.currentTime;
-    if (level <= 0.001) { if (src) { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, fade / 3); src.stop(t + fade * 2); src = null; lv = 0; } return; }
+    want = [level, rate]; level = held ? 0 : level * base; const t = ctx.currentTime;
+    if (level <= 0.001 * base) { if (src) { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, fade / 3); src.stop(t + fade * 2); src = null; lv = 0; } return; }
     if (!src) { src = ctx.createBufferSource(); src.buffer = buffer; src.loop = true; g = ctx.createGain(); g.gain.value = 0; src.connect(g).connect(out); src.playbackRate.value = rate; src.start(t, Math.random() * buffer.duration); rt = rate; lv = 0; }
-    if (Math.abs(level - lv) > 0.02 * Math.max(level, 0.05)) { g.gain.setTargetAtTime(level, t, fade / 3); lv = level; } if (Math.abs(rate - rt) > 0.005) { src.playbackRate.setTargetAtTime(rate, t, 0.05); rt = rate; }      // only real changes: 60 orders a second pile up
+    if (Math.abs(level - lv) > 0.02 * Math.max(level, 0.05 * base)) { g.gain.setTargetAtTime(level, t, fade / 3); lv = level; } if (Math.abs(rate - rt) > 0.005) { src.playbackRate.setTargetAtTime(rate, t, 0.05); rt = rate; }      // only real changes: 60 orders a second pile up
   }
   return { set, pause(v) { if (v === held) return; held = v; set(...want); }, get on() { return !!src; } };
 }
 ```
 
 - The file itself must run round without a gap, see `web-game-music`. Shorter than two seconds is recognised as a loop, take 4 to 8.
-- An engine gets higher with speed: `loop.set(0.3 + 0.4 * v, 0.8 + 0.7 * v)`, with `v` from 0 to 1.
+- A loop is heard all the time, so it stays below everything else. An engine gets higher with speed: `loop.set(0.3 + 0.4 * v, 0.8 + 0.7 * v)`, with `v` from 0 to 1.
 
 ## Step 5: the mix
 
@@ -125,13 +127,15 @@ export function createMixer(ctx, names = ["music", "effects", "ui", "voice"]) {
   for (const n of names) { const vol = ctx.createGain(), duck = ctx.createGain(); duck.connect(vol).connect(trim); bus[n] = duck; set[n] = vol; }
   return {
     bus, top, volume(n, v) { (n === "all" ? trim : set[n]).gain.setTargetAtTime((v / 100) ** 2, ctx.currentTime, 0.015); },      // squared: 50 sounds like half
-    duck(n, { by = 0.4, hold = 0.6, back = 0.4, at = ctx.currentTime } = {}) { const g = bus[n].gain; if (at + hold < (low[n] ?? 0)) return; low[n] = at + hold; g.cancelScheduledValues(at); g.setTargetAtTime(by, at, 0.02); g.setTargetAtTime(1, at + hold, back / 3); },      // make room, then come back
+    duck(n, { by = 0.4, hold = 0.6, back = 0.4, at = ctx.currentTime } = {}) { const g = bus[n].gain; if (at + hold < (low[n] ?? 0)) return; low[n] = at + hold; g.cancelScheduledValues(at); g.setTargetAtTime(by, at, 0.02); if (hold < Infinity) g.setTargetAtTime(1, at + hold, back / 3); },      // make room, then come back
+    release(n, { back = 0.4 } = {}) { low[n] = 0; const g = bus[n].gain, t = ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(1, t, back / 3); },      // ends duck(n, { hold: Infinity })
   };
 }
 ```
 
 - When the player is hit or a warning comes: `mixer.duck("music")` and `mixer.duck("effects")`, and play the warning on `ui`.
 - Sliders for music and effects, separate. Muted stays muted after a reload. If the page goes into the background, `ctx.suspend()`.
+- While somebody speaks (`web-game-voice`): `onBusy: (v) => (v ? mixer.duck("effects", { hold: Infinity }) : mixer.release("effects"))`. A fixed time ends in the middle of a sentence.
 - During a pause the effects stop and the loops hold, but the menu still clicks. Therefore **not** `ctx.suspend()` for the pause menu.
 
 ## Step 6: where it is, and combos
@@ -170,10 +174,12 @@ export async function renderBusy(defs, script, { seconds = 3, max = 16, rate = 4
 ```js
 const ctx = new AudioContext({ latencyHint: "interactive" }), mixer = createMixer(ctx);
 for (const type of ["pointerup", "keydown"]) addEventListener(type, () => { if (ctx.state !== "running" && !document.hidden) ctx.resume(); }, true);      // before loading: the first tap may come early
-const sounds = createSounds(ctx, await loadSounds(ctx, LIST), { out: mixer.bus.effects }), clicks = createSounds(ctx, await loadSounds(ctx, UI_LIST), { out: mixer.bus.ui });
+let sounds, clicks, engine; const file = (f) => loadSounds(ctx, { x: { files: [f] } }).then((l) => l.x.buffers[0]);
+Promise.all([loadSounds(ctx, LIST), loadSounds(ctx, UI_LIST), file("engine.mp3")]).then(([a, b, c]) => { sounds = createSounds(ctx, a, { out: mixer.bus.effects }); clicks = createSounds(ctx, b, { out: mixer.bus.ui }); engine = createLoop(ctx, c, mixer.bus.effects); });      // no await: the title must not wait for files
 document.addEventListener("visibilitychange", () => (document.hidden ? ctx.suspend() : ctx.resume()));
-function emit(event, o) { sounds.play(event, o); }                                      // the game says what happened: emit("coin", hear(x, y, player)). It knows nothing about files
-function onMenu(open) { if (open) sounds.stopAll(); engine.pause(open); }
+function emit(event, o) { sounds?.play(event, o); }                                     // the game says what happened: emit("coin", hear(x, y, player)). It knows nothing about files. In the game loop: engine?.set(...)
+function click(name = "click") { if (ctx.state === "running") return clicks?.play(name); const t = performance.now(); ctx.resume().then(() => { if (performance.now() - t < 300) clicks?.play(name); }); }      // the very first tap wakes the sound and must be heard itself
+function onMenu(open, paused) { if (open && paused) sounds?.stopAll(); engine?.pause(open); }      // paused: false for the end screen, or it cuts off the last explosion and the final tune
 ```
 
 ## Verification
@@ -181,10 +187,10 @@ function onMenu(open) { if (open) sounds.stopAll(); engine.pause(open); }
 1. `report` lists nothing that is not known and wanted.
 2. **Same loudness:** after `gainFor`, all sounds of one role are within 3 dB of each other. Exceptions are files with very sharp peaks.
 3. **Busiest second:** 30 coins, 10 shots and 3 explosions within one second: `over` is 0, `played` stays small and the explosion is still the loudest thing.
-4. **Before the first tap:** trigger 50 events, then tap: silence, not a burst.
+4. **First tap:** trigger 50 events, then tap a button: this one click is heard, not a burst. With files that take 3 s to load, the title is there at once.
 5. **500 times:** the same event every 0.2 s: never the same take twice in a row, `count` does not grow.
-6. **Missing file:** delete one: a warning in the console, the game goes on.
-7. **Pause, hidden tab, restart:** nothing rings on, the engine comes back at the right loudness.
+6. **Missing file:** delete one, also a loop: a warning in the console, the game goes on.
+7. **Pause, hidden tab, restart:** nothing rings on, the engine comes back at the right loudness. The sound of the end is heard to its end behind the end screen.
 8. **Ears:** a person plays for ten minutes with headphones and with a phone speaker. Which sound annoyed first? Mark NOT CHECKED if nobody listened.
 
 ## Output format

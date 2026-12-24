@@ -29,8 +29,9 @@ So every interruption has the same simple answer: remove the picture. Nothing ha
 ```css
 .field { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }      /* before the finger comes down. Later is too late */
 .strip { touch-action: pan-x; overflow-x: auto; }                                         /* a row that scrolls sideways: pull upwards to take something out */
+.strip.fits { touch-action: none; }                                                       /* nothing to scroll: take it out in any direction */
 .field img { pointer-events: none; }                                                      /* or the browser drags the picture itself */
-.ghost { position: fixed; left: 0; top: 0; pointer-events: none; z-index: 10; will-change: transform; }
+.ghost { position: fixed !important; left: 0; top: 0; margin: 0 !important; pointer-events: none; z-index: 10; will-change: transform; }
 .slot.can { outline: 3px dashed #fff; } .slot.over { outline: 3px solid gold; }
 ```
 
@@ -43,15 +44,15 @@ export function createDrag(field, { pick, start = () => {}, move = () => {}, dro
   const place = (e) => ({ x: e.clientX - d.dx, y: e.clientY - d.dy - (d.touch ? Math.min(lift, Math.max(0, innerHeight - e.clientY)) : 0) });      // above the finger, but the lower edge stays within reach
   function stop() { const old = end(); if (old?.on) cancel(old.item); }                    // every way of being interrupted ends here
   field.addEventListener("pointerdown", (e) => {
-    if (d || e.button !== 0) return; const hit = pick(e.clientX, e.clientY, e); if (!hit) return;      // a second finger is ignored. hit = { item, x, y (its middle), pull: "y" when it lies in a strip }
-    d = { id: e.pointerId, item: hit.item, pull: hit.pull, dx: e.clientX - hit.x, dy: e.clientY - hit.y, sx: e.clientX, sy: e.clientY, touch: e.pointerType === "touch", on: false }; field.setPointerCapture(e.pointerId);      // keeps coming when the pointer leaves the window
+    if (d || e.button !== 0) return; const hit = pick(e.clientX, e.clientY, e); if (!hit) return;      // a second finger is ignored. hit = { item, x, y (its middle), pull: "y" when it lies in a strip that scrolls, fixed: true for an empty place: tap only }
+    d = { id: e.pointerId, item: hit.item, fixed: hit.fixed, pull: e.pointerType === "touch" && hit.pull, dx: e.clientX - hit.x, dy: e.clientY - hit.y, sx: e.clientX, sy: e.clientY, touch: e.pointerType === "touch", on: false }; field.setPointerCapture(e.pointerId);      // keeps coming when the pointer leaves the window
   });
   field.addEventListener("pointermove", (e) => {
     if (!d || e.pointerId !== d.id) return; if (e.pointerType === "mouse" && !(e.buttons & 1)) return stop();      // let go where nobody told us
-    if (!d.on) { const mx = Math.abs(e.clientX - d.sx), my = Math.abs(e.clientY - d.sy); if (Math.hypot(mx, my) < (d.touch ? slop * 1.6 : slop) || (d.pull === "y" && my <= mx)) return; d.on = true; start(d.item, place(e)); }
+    if (!d.on) { const mx = Math.abs(e.clientX - d.sx), my = Math.abs(e.clientY - d.sy); if (Math.hypot(mx, my) < (d.touch ? slop * 1.6 : slop)) return; d.far = true; if (d.fixed || (d.pull === "y" && my <= mx)) return; d.on = true; start(d.item, place(e)); }
     move(d.item, place(e));
   });
-  field.addEventListener("pointerup", (e) => { if (!d || e.pointerId !== d.id) return; const at = place(e), old = end(); if (old.on) drop(old.item, at); else tap(old.item, e); });
+  field.addEventListener("pointerup", (e) => { if (!d || e.pointerId !== d.id) return; const at = place(e), old = end(); if (old.on) drop(old.item, at); else if (!old.far) tap(old.item, e); });
   for (const type of ["pointercancel", "lostpointercapture"]) field.addEventListener(type, (e) => { if (d && e.pointerId === d.id) stop(); });
   addEventListener("blur", stop); addEventListener("resize", stop); document.addEventListener("visibilitychange", stop);
   addEventListener("keydown", (e) => { if (e.code === "Escape" && d?.on) { e.preventDefault(); e.stopImmediatePropagation(); stop(); } }, true);      // Escape puts it back and does not open the menu
@@ -62,6 +63,7 @@ export function createDrag(field, { pick, start = () => {}, move = () => {}, dro
 
 - Call `drag.stop()` when a menu opens, the round ends or the item is taken away by the game.
 - The grip stays: a piece taken at its corner hangs at its corner. Only on touch it moves up, so that it can be seen.
+- An empty place counts as tapped only when the finger leaves it without moving. Otherwise scrolling a strip puts down what was chosen.
 - `slop` separates a tap from a drag. Fingers tremble more than a mouse.
 
 ## Step 4: forgiving targets
@@ -79,13 +81,15 @@ export function bestTarget(box, targets, { reach = 28, old = null } = {}) {     
   }
   return best?.ok === false ? null : best;                                             // squarely on a place that does not take it: home, not into the neighbour
 }
-export const boxOf = (id, el, ok = true) => { const r = el.getBoundingClientRect(); return { id, x: r.left, y: r.top, w: r.width, h: r.height, ok }; };
+export function boxOf(id, el, ok = true, view = null) {                                    // view: the strip it lies in. What is scrolled out of sight is no target
+  const r = el.getBoundingClientRect(), c = view?.getBoundingClientRect() ?? r, x = Math.max(r.left, c.left), y = Math.max(r.top, c.top); return { id, x, y, w: Math.max(0, Math.min(r.right, c.right) - x), h: Math.max(0, Math.min(r.bottom, c.bottom) - y), ok };
+}
 ```
 
 - When the drag starts, mark every place that takes the item (`can`), and during the drag the one that would get it (`over`). Show it before the drop, not after.
 - Let go on a place that does not take it, or on its own old place: back home. Sliding into the free place beside it looks helpful and is always wrong.
 - Let go over nothing: back to the old place. **Never drop or destroy an item because somebody missed.** Throwing away needs its own target.
-- Measure the boxes when the drag starts. If the list can scroll meanwhile, measure again.
+- Measure the boxes when the drag starts. If the list can scroll meanwhile, measure again. What is scrolled out of sight is no target.
 
 ## Step 5: the rules, without any screen
 
@@ -133,24 +137,27 @@ Shortcuts help everybody: a double tap or Shift + click sends an item straight t
 An inventory of `<button class="slot">` elements inside `.field`:
 
 ```js
-const slots = [...field.querySelectorAll(".slot")], label = (i) => (state[i] ? `${state[i].item} ${state[i].n}` : "empty"); let state = load(), ghost = null, boxes = [], over = null;
-function draw() { slots.forEach((e, i) => { const t = label(i); if (e.dataset.t !== t) { e.dataset.t = t; e.textContent = state[i] ? t : ""; e.setAttribute("aria-label", t); } }); }      // changes the buttons, never replaces them: the focus would be lost
+const slots = [...field.querySelectorAll(".slot")], label = (i) => (state[i] ? `${state[i].item} ${state[i].n}` : "empty"); let state = load(), ghost = null, off = [0, 0], boxes = [], over = null;
+function draw() { slots.forEach((e, i) => { const t = label(i); if (e.dataset.t !== t) { e.dataset.t = t; e.textContent = state[i] ? t : ""; e.setAttribute("aria-label", t); } }); for (const s of field.querySelectorAll(".strip")) s.classList.toggle("fits", s.scrollWidth <= s.clientWidth); }      // changes the buttons, never replaces them: the focus would be lost. Call it again when the field becomes visible
 function tryMove(from, to, o) { const next = plan(state, from, to, { ...RULES, ...o }); if (!next) return false; state = next; draw(); save(state); return true; }      // the only place that changes the state
-function mark(from) { boxes = slots.map((e, i) => boxOf(i, e, from !== null && !!plan(state, from, i, RULES))); slots.forEach((e, i) => { e.classList.toggle("can", boxes[i].ok); e.classList.remove("over"); }); over = null; }
-function glide(el, x, y, done) { if (matchMedia("(prefers-reduced-motion: reduce)").matches) return done(); const a = el.animate({ transform: `translate(${x}px,${y}px)` }, { duration: 160, easing: "ease-out" }); a.onfinish = a.oncancel = done; }
+function mark(from) { boxes = slots.map((e, i) => boxOf(i, e, from !== null && !!plan(state, from, i, RULES), e.closest(".strip"))); slots.forEach((e, i) => { e.classList.toggle("can", boxes[i].ok); e.classList.remove("over"); }); over = null; }
+const at = (x, y) => `translate(${x - off[0]}px,${y - off[1]}px)`;
+function glide(el, x, y, done) { if (matchMedia("(prefers-reduced-motion: reduce)").matches) return done(); const a = el.animate({ transform: at(x, y) }, { duration: 160, easing: "ease-out" }); a.onfinish = a.oncancel = done; }
 function clean(from, home) { slots[from].style.opacity = ""; const g = ghost; ghost = null; mark(null); if (!g) return; const r = slots[from].getBoundingClientRect(); if (home) glide(g, r.left, r.top, () => g.remove()); else g.remove(); }
-function follow(i, p) { const w = slots[i].offsetWidth, h = slots[i].offsetHeight, b = { x: p.x - w / 2, y: p.y - h / 2, w, h }; ghost.style.transform = `translate(${b.x}px,${b.y}px)`; const t = bestTarget(b, boxes, { old: over })?.id ?? null; if (t !== over) { slots[over]?.classList.remove("over"); slots[t]?.classList.add("over"); over = t; } }
+function follow(i, p) { const w = slots[i].offsetWidth, h = slots[i].offsetHeight, b = { x: p.x - w / 2, y: p.y - h / 2, w, h }; ghost.style.transform = at(b.x, b.y); const t = bestTarget(b, boxes, { old: over })?.id ?? null; if (t !== over) { slots[over]?.classList.remove("over"); slots[t]?.classList.add("over"); over = t; } }
 const drag = createDrag(field, {
-  pick(x, y, e) { const i = slots.indexOf(e.target.closest(".slot")); if (i < 0 || !state[i]) { if (i >= 0) carry.use(i); return null; } const r = slots[i].getBoundingClientRect(); return { item: i, x: r.left + r.width / 2, y: r.top + r.height / 2 }; },
-  start(i) { carry.stop(); ghost = slots[i].cloneNode(true); ghost.className = "slot ghost"; ghost.removeAttribute("id"); ghost.setAttribute("aria-hidden", "true"); ghost.style.width = `${slots[i].offsetWidth}px`; document.body.append(ghost); slots[i].style.opacity = 0.35; mark(i); },
+  pick(x, y, e) { const i = slots.indexOf(e.target.closest(".slot")); if (i < 0) return null; const r = slots[i].getBoundingClientRect(); return { item: i, x: r.left + r.width / 2, y: r.top + r.height / 2, fixed: !state[i], pull: e.target.closest(".strip:not(.fits)") ? "y" : null }; },
+  start(i) { carry.stop(); ghost = slots[i].cloneNode(true); ghost.className = "slot ghost"; ghost.removeAttribute("id"); ghost.inert = true; ghost.style.width = `${slots[i].offsetWidth}px`; ghost.style.height = `${slots[i].offsetHeight}px`; field.append(ghost); const z = ghost.getBoundingClientRect(); off = [z.left, z.top]; slots[i].style.opacity = 0.35; mark(i); },
   move: follow,
   drop(i, p) { follow(i, p); const done = over !== null && tryMove(i, over); clean(i, !done); }, cancel(i) { clean(i, true); }, tap(i) { carry.use(i); },
 });
 const carry = createCarry({ get: (i) => state[i], name: label, put: (a, b) => tryMove(a, b), show: (i) => { mark(i); slots.forEach((e, k) => e.setAttribute("aria-pressed", k === i)); }, say: (t) => { live.textContent = t; } });
 field.addEventListener("click", (e) => { if (e.detail === 0) { const i = slots.indexOf(e.target.closest(".slot")); if (i >= 0) carry.use(i); } });      // detail 0: Enter, Space or a screen reader. Taps have come through the drag already
 field.addEventListener("keydown", (e) => { const dir = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }[e.key]; if (dir) { e.preventDefault(); slots[step(slots.map((s, i) => boxOf(i, s)), slots.indexOf(document.activeElement), dir)]?.focus(); } else if (e.key === "Escape" && carry.stop()) e.stopPropagation(); });
-draw();
+field.addEventListener("scroll", () => { if (drag.item !== null) mark(drag.item); }, true); addEventListener("resize", draw); draw();
 ```
+
+- The ghost goes **into the field**, not into `body`: there it keeps the styles of the game, and in a `<dialog>` it would lie behind it. `off` puts it right when the field is moved by a transform.
 
 **On a canvas** `pick` goes through the pieces from the top one down and converts with the canvas size:
 
@@ -175,12 +182,14 @@ export function fuzz(slots, rules, { rounds = 20000, random = Math.random } = {}
 
 1. `fuzz` with the real rules of the game: `ok`, and at least a tenth of the rounds are real moves.
 2. **Interrupted** in the middle of a drag, each one alone: Escape, second finger, menu, window loses focus, phone turned, tab hidden, let go outside the window. The item is at home, no ghost remains, the next drag works.
-3. **Phone:** the page does not scroll or zoom while dragging, a strip still scrolls sideways, a long press opens no menu, the piece is visible above the finger.
+3. **Phone:** the page does not scroll or zoom while dragging, a strip still scrolls sideways, also when something is chosen and the finger starts on an empty place, a long press opens no menu, the piece is visible above the finger.
 4. **Lower edge:** a target at the very bottom of the screen can be reached by touch.
 5. **Near miss:** let go 20 px beside the slot: it goes in. 100 px beside it: back home. On a slot that does not take it, with free slots around: back home.
 6. **Without dragging:** the whole game with taps only, and with the keyboard only.
 7. **Fast:** twenty drags in ten seconds, also grabbing while the last piece is still gliding home.
-8. **Small and scaled:** at 360 x 480, and with a canvas that is drawn smaller than its real size.
+8. **Scrolled strip:** let go beside the strip, where places are scrolled out of sight: back home.
+9. **The ghost looks like the piece:** same size, picture and letters. Compare a screenshot in the middle of a drag.
+10. **Small and scaled:** at 360 x 480, where every place has to be on the screen, and with a canvas that is drawn smaller than its real size.
 
 ## Output format
 
