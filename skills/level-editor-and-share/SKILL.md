@@ -27,7 +27,8 @@ input, and a code posted today must still open next year.
 
 ## Step 1: the code
 
-A level is `{ w, h, cells }`, where `cells` holds one tile number per square, row by row.
+A level is `{ w, h, cells }`, where `cells` holds one tile number per square, row by row. Values for the whole level,
+such as moves, time or the kind of goal, go into `settings`, a list of whole numbers. Look for them in the game's own level data first: a code without them opens as a different level.
 
 ```js
 // level-code.js: "L1" + letters and digits. Nothing else, because chat apps turn _ * ~ into formatting.
@@ -36,22 +37,28 @@ const ABC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const check = (bytes) => { let s = 2166136261; for (const b of bytes) s = Math.imul(s ^ b, 16777619); s ^= s >>> 15; return [(s >>> 8) & 255, s & 255]; };
 const toText = (bytes) => { let n = 1n, out = ""; for (const b of bytes) n = n * 256n + BigInt(b); while (n) { out = ABC[Number(n % 62n)] + out; n /= 62n; } return out; };
 const toBytes = (text) => { let n = 0n; for (const c of text) n = n * 62n + BigInt(ABC.indexOf(c)); const out = []; while (n > 1n) { out.unshift(Number(n % 256n)); n /= 256n; } return n === 1n ? out : null; };
-export function encode({ w, h, cells }) {
-  const out = [w, h]; for (let i = 0; i < cells.length;) { let n = 1; while (cells[i + n] === cells[i]) n++;          // equal neighbours become one number
-    let v = (n - 1) * LIMITS.tiles + cells[i]; i += n; while (v > 127) { out.push((v & 127) | 128); v >>>= 7; } out.push(v); }
+export function encode({ w, h, cells, settings = [] }) {
+  const out = [w, h], number = (v) => { while (v > 127) { out.push((v & 127) | 128); v >>>= 7; } out.push(v); };
+  for (let i = 0; i < cells.length;) { let n = 1; while (cells[i + n] === cells[i]) n++; number((n - 1) * LIMITS.tiles + cells[i]); i += n; }   // equal neighbours become one number
+  settings.forEach(number);                                 // whole numbers from 0: moves, time, kind of goal
   return "L1" + toText([...out, ...check(out)]);
 }
 // Never throws and never trusts. Accepts the code alone or inside a message or a link.
-export function decode(text, known) {                       // known: how many kinds of tiles this version of the game has
+// known: how many kinds of tiles this version of the game has. settings: [{ min, max, start }], in a fixed order.
+export function decode(text, known, settings = []) {
   const bad = (why) => ({ ok: false, why }), found = String(text).slice(0, 20000).match(/(?<![0-9A-Za-z])L(\d)([0-9A-Za-z]{6,})(?![0-9A-Za-z])/);
   if (!found) return bad("no code"); if (found[1] !== "1") return bad("newer version"); if (found[2].length > LIMITS.maxText) return bad("too long");
   const all = toBytes(found[2]); if (!all || all.length < 5) return bad("damaged");
   const body = all.slice(0, -2), sum = check(body); if (sum[0] !== all.at(-2) || sum[1] !== all.at(-1)) return bad("damaged");
   const [w, h] = body, cells = []; if (w < LIMITS.minSize || h < LIMITS.minSize || w > LIMITS.maxW || h > LIMITS.maxH) return bad("wrong size");
-  for (let i = 2; i < body.length;) { let v = 0, shift = 0, b; do { b = body[i++]; if (b === undefined || shift > 21) return bad("damaged"); v |= (b & 127) << shift; shift += 7; } while (b & 128);
+  let i = 2; const number = () => { let v = 0, shift = 0, b; do { b = body[i++]; if (b === undefined || shift > 21) return -1; v |= (b & 127) << shift; shift += 7; } while (b & 128); return v; };
+  while (cells.length < w * h) { const v = number(); if (v < 0) return bad("damaged");
     const tile = v % LIMITS.tiles, n = Math.floor(v / LIMITS.tiles) + 1; if (tile >= known) return bad("newer version"); if (cells.length + n > w * h) return bad("damaged");
     for (let k = 0; k < n; k++) cells.push(tile); }
-  return cells.length === w * h ? { ok: true, level: { w, h, cells } } : bad("damaged");
+  const given = []; while (i < body.length) { const v = number(); if (v < 0) return bad("damaged"); given.push(v); }
+  const values = settings.map((s, k) => given[k] ?? s.start);  // a code from before a setting existed gets its start value
+  if (given.length > settings.length || values.some((v, k) => v < settings[k].min || v > settings[k].max)) return bad("newer version");
+  return { ok: true, level: { w, h, cells, ...(settings.length ? { settings: values } : {}) } };
 }
 ```
 
@@ -60,6 +67,7 @@ a 15 x 15 maze 176. Pure noise at 32 x 18 with all 64 tiles needs about 760. Of 
 
 - **Tile numbers are a promise.** Never renumber or reuse one; add new kinds at the end. A tile that is gone stays readable and is replaced by something similar.
 - **Rules are a promise too.** When jump height or speed changes, old levels may become impossible. Then write "L2" and play "L1" with the old values.
+- **The order of the settings is a promise as well.** Add new ones at the end with a start value, and codes from before keep working.
 - Need a direction or a link (a door and its key)? Make them separate tiles (`door red`, `key red`). Extra data per tile makes codes long.
 - Keep five codes from each version in a test file, and decode them before every release.
 
@@ -67,13 +75,15 @@ a 15 x 15 maze 176. Pure noise at 32 x 18 with all 64 tiles needs about 760. Of 
 
 ```js
 // editor.js: no drawing in here. single: tiles that exist at most once, such as the start. empty: what they leave behind.
-export function createEditor(level, { single = [], empty = 0, maxUndo = 200, onChange = () => {} } = {}) {
+// near and exists: only for other grids than squares, such as hexagons or staggered rows.
+const FOUR = (x, y) => [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+export function createEditor(level, { single = [], empty = 0, maxUndo = 200, near = FOUR, exists = () => true, onChange = () => {} } = {}) {
   let now = { ...level, cells: [...level.cells] }, stroke = null, last = null; const undo = [], redo = [];
-  const copy = (l) => ({ ...l, cells: [...l.cells] }), inside = (x, y) => x >= 0 && y >= 0 && x < now.w && y < now.h;
+  const copy = (l) => ({ ...l, cells: [...l.cells] }), inside = (x, y) => x >= 0 && y >= 0 && x < now.w && y < now.h && exists(x, y);
   function put(x, y, tile) { if (!inside(x, y)) return; if (single.includes(tile)) now.cells.forEach((t, i) => { if (t === tile) now.cells[i] = empty; }); now.cells[y * now.w + x] = tile; }
   const begin = () => { if (!stroke) stroke = copy(now); };
   function end() { last = null; if (!stroke) return; const before = stroke; stroke = null;
-    if (before.w === now.w && before.h === now.h && before.cells.every((t, i) => t === now.cells[i])) return;      // nothing changed: no empty undo step
+    if (before.w === now.w && before.h === now.h && String(before.settings) === String(now.settings) && before.cells.every((t, i) => t === now.cells[i])) return;      // nothing changed: no empty undo step
     undo.push(before); if (undo.length > maxUndo) undo.shift(); redo.length = 0; onChange(); }
   const swap = (from, to) => { end(); if (!from.length) return false; to.push(copy(now)); now = from.pop(); onChange(); return true; };
   return {
@@ -86,8 +96,9 @@ export function createEditor(level, { single = [], empty = 0, maxUndo = 200, onC
     end,                                                      // pointerup and pointercancel: the whole stroke is one undo step
     fill(x, y, tile) { if (!inside(x, y) || single.includes(tile)) return; end(); const old = now.cells[y * now.w + x]; if (old === tile) return; begin();
       const todo = [[x, y]]; while (todo.length) { const [a, b] = todo.pop(); if (!inside(a, b) || now.cells[b * now.w + a] !== old) continue;
-        now.cells[b * now.w + a] = tile; todo.push([a + 1, b], [a - 1, b], [a, b + 1], [a, b - 1]); } end(); },
-    resize(w, h) { end(); begin(); const o = now; now = { ...o, w, h, cells: Array.from({ length: w * h }, (_, i) => { const x = i % w, y = Math.floor(i / w); return x < o.w && y < o.h ? o.cells[y * o.w + x] : empty; }) }; end(); },
+        now.cells[b * now.w + a] = tile; todo.push(...near(a, b)); } end(); },
+    set(k, value) { end(); begin(); const settings = [...(now.settings ?? [])]; settings[k] = value; now = { ...now, settings }; end(); },   // moves, time, kind of goal
+    resize(w, h) { end(); begin(); const o = now; now = { ...o, w, h, cells: Array.from({ length: w * h }, (_, i) => { const x = i % w, y = Math.floor(i / w); return x < o.w && y < o.h && exists(x, y) ? o.cells[y * o.w + x] : empty; }) }; end(); },
     load(l) { end(); begin(); now = copy(l); end(); },         // a pasted level can be undone too
     undo: () => swap(undo, redo), redo: () => swap(redo, undo),
   };
@@ -95,12 +106,14 @@ export function createEditor(level, { single = [], empty = 0, maxUndo = 200, onC
 ```
 
 ```js
-// editor-input.js: toCell(event) -> [x, y] in tiles, also outside the grid. One finger paints; a second finger ends the stroke, so two can pan.
-export function connectEditor(el, editor, { toCell, tile, tool = () => "paint", redraw }) {
-  const fingers = new Set(); let painting = null; el.style.touchAction = "none";
+// editor-input.js: toCell({ clientX, clientY }) -> [x, y] in tiles, also outside the grid. One finger paints; a second finger ends the stroke, so two can pan.
+export function connectEditor(el, editor, { toCell, tile, tool = () => "paint", redraw, step = Infinity }) {
+  const fingers = new Set(); let painting = null, from = null; el.style.touchAction = "none";
   el.addEventListener("pointerdown", (e) => { if (e.button > 0) return; fingers.add(e.pointerId); if (fingers.size > 1) { editor.end(); painting = null; redraw(); return; }
-    el.setPointerCapture(e.pointerId); const [x, y] = toCell(e); if (tool() === "fill") editor.fill(x, y, tile()); else { painting = e.pointerId; editor.paint(x, y, tile()); } redraw(); });
-  el.addEventListener("pointermove", (e) => { if (e.pointerId !== painting) return; editor.paint(...toCell(e), tile()); redraw(); });
+    el.setPointerCapture(e.pointerId); const [x, y] = toCell(e); if (tool() === "fill") editor.fill(x, y, tile()); else { painting = e.pointerId; from = e; editor.paint(x, y, tile()); } redraw(); });
+  el.addEventListener("pointermove", (e) => { if (e.pointerId !== painting) return;
+    const dx = e.clientX - from.clientX, dy = e.clientY - from.clientY, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / step));      // step: 6 on hexagons or staggered rows, or a fast stroke has gaps
+    for (let k = 1; k <= n; k++) editor.paint(...toCell({ clientX: from.clientX + dx * k / n, clientY: from.clientY + dy * k / n }), tile()); from = e; redraw(); });
   const up = (e) => { fingers.delete(e.pointerId); if (e.pointerId === painting) { painting = null; editor.end(); redraw(); } };
   el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
   addEventListener("keydown", (e) => { if (!(e.ctrlKey || e.metaKey) || e.target.closest?.("input, textarea")) return; const k = e.key.toLowerCase();
@@ -108,9 +121,12 @@ export function connectEditor(el, editor, { toCell, tile, tool = () => "paint", 
 }
 ```
 
+- **Hexagons or staggered rows** (bubble shooters): pass `near` (the neighbours of a square) and `exists` (false where a short row ends) to `createEditor`, and `step: 6` to
+  `connectEditor`. `toCell` then returns the nearest square that exists. Without this, 6 of 10 fast strokes had gaps in a real bubble game, and fill stopped after 2 of 9 bubbles.
 - Start with a small level that can be won, never with an empty grid. Changing something is easier than starting.
 - "Play" is one button and takes under a second. After dying or pressing it again you are back in the editor, at the same place.
 - Phones: tiles of at least 32 px. If the level is wider, pan with two fingers; the palette stays at the bottom under the thumb.
+  "Play" and "Share" must be visible without scrolling at 360 x 640; a palette of 18 tiles pushes them out if nobody looks.
 - Store the draft on the device after every stroke (`web-game-save`). A closed tab must not cost an evening.
 
 ## Step 3: only levels that work
@@ -128,6 +144,10 @@ export const basicRules = ({ start, goal }) => ({ cells }) => {
   const n = (t) => cells.filter((c) => c === t).length, out = []; if (n(start) !== 1) out.push("needs exactly one start"); if (n(goal) < 1) out.push("needs a goal"); return out;
 };
 ```
+
+A win counts only without bought helpers, extra moves or continues: switch them off in players' levels, or the level may be impossible for everyone else.
+In a game that deals at random, a win shows that the level is possible, not that it is fair: suggest a few moves more than the author needed.
+`rules` also refuses tiles on squares that do not exist, and things the game would drop or remove at the start.
 
 Say what is missing next to the greyed-out share button ("Win your level to share it"). The game cannot prove to
 others that a level was won: anyone can write a code by hand. So run `rules` again on every code that
@@ -157,7 +177,7 @@ export const codeFromAddress = () => new URLSearchParams(location.hash.slice(1))
 ## What not to build without a server
 
 - **A public list of levels, likes, or authors' names.** These need storage, reports and somebody who looks at them. People draw rude things with tiles too.
-- **Rankings on players' levels.** Anyone can build a level that is won in one second. Keep them out of the game's leaderboard and give no currency for them.
+- **Rankings on players' levels.** Anyone can build a level that is won in one second. Keep them out of the game's leaderboard and give no currency, statistics or achievements for them.
 
 A good middle way: collect codes that players send, play them yourself and put the best ones into the game, with thanks to the author.
 
@@ -169,8 +189,9 @@ A good middle way: collect codes that players send, play them yourself and put t
 4. **Chat:** send a code through the chat app your players use, in the middle of a sentence. Copy the whole message back in.
 5. **Old codes:** the test file from earlier versions decodes to the same levels.
 6. **Editor:** a fast diagonal stroke has no gaps; one undo removes all of it; a second start removes the first; undo brings the first one back.
-7. **Beaten:** win, change one tile: sharing is locked. Undo that tile: open again.
-8. **Another device:** copy, paste, win, on a phone.
+7. **Beaten:** win, change one tile, then one setting: sharing is locked each time. Undo: open again.
+8. **Reachable:** press every button at its real place on the screen, at 360 x 640 and in landscape. A test that calls `click()` does not notice a hidden one.
+9. **Another device:** copy, paste, win, on a phone.
 
 ## Output format
 
