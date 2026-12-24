@@ -24,6 +24,9 @@ On your own computer everything is there at once. For players it is a train, an 
 
 - Look at each file and ask: does the first minute work without it? Often a large part can move back.
 - **`spare`** for everything the game can do without: another picture, or `null` (then `get` gives `null`, and the game stays silent instead of stopping). Sounds nearly always.
+- **A spare must not lie.** Initials instead of a portrait are fine on a card. In the question "Who is this?" they give the answer away. There leave the question out: `loader.ready(key)`.
+- **Can the game do without every file?** Then leave `start` empty and show no loading screen at all. Load `soon` behind the title. The loader is still worth it for the repeated tries.
+- **Pictures for `<img>` or CSS** instead of a canvas: add `page: true` and use `loader.get("hero").src`. Without it this address stops working once the picture is loaded.
 - Long music does not belong into this list at all: an `<audio>` element plays it while it is still loading (`web-game-music`).
 
 ```js
@@ -45,7 +48,7 @@ export const ASSETS = GROUPS.flatMap((group) => Object.entries(LIST[group]).map(
 // tools/sizes.mjs: node tools/sizes.mjs [folder] writes sizes.js, and tells what is wrong with the files
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs"; import { join, relative, sep } from "node:path"; import { createHash } from "node:crypto"; import { pathToFileURL } from "node:url";
 const root = process.argv[2] ?? ".", BUDGET = { start: 2e6, files: 40 }, NETS = [["slow phone", 0.4e6 / 8, 0.4], ["3G", 1.6e6 / 8, 0.15], ["4G", 9e6 / 8, 0.06]], MEDIA = /\.(png|jpe?g|webp|avif|gif|svg|json|txt|mp3|ogg|wav|m4a|woff2?|ttf|otf|glb|bin)$/i;
-const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.name.startsWith(".") || e.name === "node_modules" ? [] : e.isDirectory() ? walk(join(d, e.name)) : [relative(root, join(d, e.name)).split(sep).join("/")]));
+const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (/^\.|^node_modules$|^package(-lock)?\.json$|^tsconfig/.test(e.name) ? [] : e.isDirectory() ? walk(join(d, e.name)) : [relative(root, join(d, e.name)).split(sep).join("/")]));
 const files = walk(root).filter((f) => MEDIA.test(f)), size = Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f)).length])); writeFileSync(join(root, "sizes.js"), `// written by tools/sizes.mjs\nexport const SIZES = ${JSON.stringify(size, null, 1)};\n`);
 const { ASSETS, GROUPS } = await import(pathToFileURL(join(root, "assets.js")).href), problems = [], used = new Set(ASSETS.map((a) => a.url)), rows = [], keys = new Set(ASSETS.map((a) => a.key));
 for (const a of ASSETS) { const near = files.find((f) => f.toLowerCase() === a.url.toLowerCase()); if (size[a.url] === undefined) problems.push(near ? `${a.url}: the file is called ${near}. Works on your computer, not on the server` : `${a.url}: not there`); if (!a.kind) problems.push(`${a.url}: unknown kind of file`); if (a.spare && !keys.has(a.spare)) problems.push(`${a.key}: spare "${a.spare}" does not exist`); if (a.spare && a.group === "start" ) { if (ASSETS.find((b) => b.key === a.spare)?.group !== "start") problems.push(`${a.key}: its spare comes later than itself`); } }
@@ -67,7 +70,7 @@ console.table(rows); console.log(problems.length ? problems.join("\n") : "no pro
 export class LoadError extends Error { constructor(why, files) { super(`${why}: ${files.join(", ")}`); this.why = why; this.files = files; } }      // why: "offline", "slow", "network", "server", "missing", "broken"
 const wait = (ms) => new Promise((r) => setTimeout(r, ms)), WORST = ["offline", "slow", "network", "server", "broken", "missing"];
 export const DECODE = {
-  image: (blob) => new Promise((done, bad) => { const i = new Image(), url = URL.createObjectURL(blob); i.onload = () => { URL.revokeObjectURL(url); done(i); }; i.onerror = () => { URL.revokeObjectURL(url); bad(Error("not a picture")); }; i.src = url; }),
+  image: (blob, a) => new Promise((done, bad) => { const i = new Image(), url = URL.createObjectURL(blob); i.onload = () => { if (!a.page) URL.revokeObjectURL(url); done(i); }; i.onerror = () => { URL.revokeObjectURL(url); bad(Error("not a picture")); }; i.src = url; }),
   json: async (blob) => JSON.parse(await blob.text()), text: (blob) => blob.text(),
   sound: async (blob) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(await blob.arrayBuffer()),      // works before the first tap, and the buffer fits every AudioContext
   font: async (blob, a) => { const f = await new FontFace(a.family ?? a.key, await blob.arrayBuffer()).load(); document.fonts.add(f); return f; },
@@ -176,6 +179,7 @@ export async function loadScreen(loader, group = "start", { root = document.getE
 - Megabytes only after three seconds. No remaining time: it is always wrong.
 - "Waiting for the connection" after four seconds of silence: the player knows that the game has not crashed.
 - **One button at the end.** Browsers allow sound only after a tap. If the title screen has a start button of its own, use `tap: false` and switch the sound on there.
+- **The title screen is the loading screen?** Then hand over its element as `root`, use `tap: false`, do not call `close()`, and keep the start button `disabled` until `loadScreen` is done. Take out old bars that only pretend: a bar with a fixed time of two seconds and a start button that works before the pictures are there.
 - The loading screen goes only after the first picture has been drawn.
 - Nothing flashes or bounces while waiting. A quiet picture is enough.
 
@@ -193,6 +197,10 @@ export async function goTo(level) { return loader.want(level); }                
 ```
 
 - Paths go through `import.meta.url`, not through `/`: the game may lie in a subfolder.
+- **An existing game** often keeps an address in several places. Search for `.src`, `fetch(`, `new Audio` and `url(`. Everything goes through `get`, otherwise the file is loaded twice.
+- **Data that is copied when the program starts** (`const cards = list.map(...)`) keeps the stand-in for ever. Read it when drawing, or `import()` that part after loading.
+- **Pages made of elements do not draw themselves again.** After `load("soon")` draw once more, or the stand-ins stay.
+- **A sound manager of its own:** hand it the finished sounds from `get`, leave out those that are `null`, and fill it again after every group. It must not fetch by itself any more.
 - Files in the background fail silently. `want` asks for them once more when they are really needed. There show `loadScreen`, or a small sign after 300 ms.
 
 ## Step 6: let everything go wrong
@@ -209,7 +217,7 @@ export function faulty(plan, get = (...a) => fetch(...a)) {                     
   };
 }
 export async function checkLoading(assets, { group = "start", ...o } = {}) {
-  const rows = [], problems = [], fast = { quiet: 250, pause: 5, ...o };
+  const rows = [], problems = assets.some((a) => a.group === group) ? [] : [`no files in the group "${group}": nothing was tested`], fast = { quiet: 250, pause: 5, ...o };
   const run = async (plan, tries) => { const l = createLoader(assets, { ...fast, tries, get: faulty(plan) }); let max = 0, back = false; const t = setInterval(() => { const s = l.progress(group).share; if (s < max - 1e-9) back = true; max = Math.max(max, s); }, 5); let error = null, lost = []; try { lost = await l.load(group); } catch (e) { error = e; } clearInterval(t); return { l, error, lost, back, share: l.progress(group).share }; };
   await Promise.all(assets.filter((a) => a.group === group).flatMap((a) => Object.entries(FAULTS).map(async ([fault, then]) => {
     const must = !("spare" in a), once = await run({ [a.url]: [fault] }, 3), add = (t) => problems.push(`${a.url}, ${fault}: ${t}`); if (once.back) add("the bar goes backwards");
@@ -219,7 +227,7 @@ export async function checkLoading(assets, { group = "start", ...o } = {}) {
 }
 ```
 
-`await checkLoading(ASSETS)` in the page takes each file of the first group and lets it fail in six ways, once and for good. It must end with `problems: []`. Loading `faults.js` belongs into a test page, not into the published game.
+`await checkLoading(ASSETS)` in the page takes each file of the first group and lets it fail in six ways, once and for good. It must end with `problems: []`. For the other groups: `checkLoading(ASSETS, { group: "soon" })`. Loading `faults.js` belongs into a test page, not into the published game.
 
 It tests your list and your settings, not the network. So also do this once by hand, with the developer tools of the browser: "Slow 3G", then "Offline" in the middle of loading, then "Online" again.
 
