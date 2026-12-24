@@ -38,12 +38,12 @@ export function hear(s, ear, view = VIEW) {                                     
   return { gain: (1 - k) ** 2 * (1 - 0.6 * wall) * (1 - 0.2 * back), pan: Math.max(-1, Math.min(1, pan)) * 0.85, tone: 18000 * (1200 / 18000) ** Math.min(1, 0.55 * k + 0.75 * wall + 0.35 * back), room: 0.15 + 0.5 * k + 0.35 * wall };      // never all on one side: some people hear with one ear only
 }
 export function createSpace(ctx, out, { view = VIEW, most = 8, ways = null, headphones = false, mono = false, room = 1.2, random = Math.random } = {}) {
-  const ear = { x: 0, y: 0 }, loops = new Set(), signs = new Map(), now = () => ctx.currentTime; let V = { ...view }, flat = mono, phones = headphones;
+  const ear = { x: 0, y: 0 }, loops = new Set(), signs = new Map(), now = () => ctx.currentTime; let V = { ...view }, flat = mono, phones = headphones, map = ways, held = false;
   const echo = ctx.createConvolver(), wet = ctx.createGain(), len = Math.round(ctx.sampleRate * room), ir = ctx.createBuffer(2, len, ctx.sampleRate); for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let low = 0; for (let i = 0; i < len; i++) { low += 0.35 * (random() * 2 - 1 - low); d[i] = low * (1 - i / len) ** 3; } } echo.buffer = ir; wet.gain.value = 0.5; echo.connect(wet).connect(out);
   function chain() {                                                                      // source -> tone -> gain -> left/right -> out, and a part of it into the room
     const tone = ctx.createBiquadFilter(), gain = ctx.createGain(), send = ctx.createGain(); tone.type = "lowpass"; tone.Q.value = 0.3; let side; if (phones && !flat) { side = ctx.createPanner(); side.panningModel = "HRTF"; side.rolloffFactor = 0; } else side = ctx.createStereoPanner(); tone.connect(gain).connect(side).connect(out); gain.connect(send).connect(echo); return { tone, gain, send, side, last: new Map() };
   }
-  const place = (s) => (ways ? { ...s, ...ways.find(s, ear) } : s);
+  const place = (s) => (map ? { ...s, ...map.find(s, ear) } : s);
   function set(c, h, s, level, soft) {                                                    // soft = 0: at once, for a new sound. Otherwise glide, a jump clicks
     const to = (p, v) => { if (!soft) p.value = v; else if (Math.abs(v - (c.last.get(p) ?? Infinity)) < 0.005 * Math.max(0.2, Math.abs(v))) return; else p.setTargetAtTime(v, now(), soft); c.last.set(p, v); }; to(c.tone.frequency, h.tone); to(c.gain.gain, h.gain * level); to(c.send.gain, h.room * 0.5);
     if (c.side.pan) to(c.side.pan, flat ? 0 : h.pan); else { const a = V.turn === null ? Math.asin(h.pan) : Math.atan2(s.y - ear.y, s.x - ear.x) - V.turn; to(c.side.positionX, Math.sin(a)); to(c.side.positionZ, -Math.cos(a)); to(c.side.positionY, 0); }
@@ -51,17 +51,18 @@ export function createSpace(ctx, out, { view = VIEW, most = 8, ways = null, head
   const free = (c) => { for (const n of [c.tone, c.gain, c.send, c.side]) n.disconnect(); };
   return {
     ear, get real() { return [...loops].filter((l) => l.src).length; },
-    options(o) { if (o.view) V = { ...V, ...o.view }; if (o.mono !== undefined) flat = o.mono; if (o.headphones !== undefined) phones = o.headphones; for (const l of loops) stop(l, 0.05); },      // loops come back with the next update
-    play(buffer, x, y, { gain = 1, rate = 1, sign } = {}) {                                     // one sound that stays where it happened
-      const s = place({ x, y }), h = hear(s, ear, V); if (h.gain * gain < 0.01) return null; if (sign) signs.set({}, { sign, s, loud: h.gain * gain, until: now() + 1.5 }); const c = chain(), src = ctx.createBufferSource(); src.buffer = buffer; src.playbackRate.value = rate; set(c, h, s, gain, 0); src.connect(c.tone); src.start(); src.onended = () => free(c); return src;
+    options(o) { if (o.view) V = { ...V, ...o.view }; if ("ways" in o) map = o.ways; if (o.mono !== undefined) flat = o.mono; if (o.headphones !== undefined) phones = o.headphones; for (const l of loops) stop(l, 0.05); },      // loops come back with the next update. ways: the map of the next level
+    play(buffer, x, y, { gain = 1, rate = 1, sign, guide } = {}) {                                     // one sound that stays where it happened
+      const s = place({ x, y, guide }), h = hear(s, ear, V); if (h.gain * gain < 0.01) return null; if (sign) signs.set({}, { sign, s, loud: h.gain * gain, until: now() + 1.5 }); const c = chain(), src = ctx.createBufferSource(); src.buffer = buffer; src.playbackRate.value = rate; set(c, h, s, gain, 0); src.connect(c.tone); src.start(); src.onended = () => free(c); return src;
     },
-    loop(buffer, source, { gain = 1, rate = 1, sign } = {}) { const l = { buffer, source, gain, rate, sign, src: null, c: null, began: now() - random() * buffer.duration }; loops.add(l); return l; },      // source = the object of the game itself, its x and y are read in update()
+    loop(buffer, source, { gain = 1, rate = 1, sign, guide } = {}) { const l = { buffer, source, gain, rate, sign, guide, src: null, c: null, began: now() - random() * buffer.duration }; loops.add(l); return l; },      // source = the object of the game itself, its x and y are read in update()
     remove(l) { stop(l, 0.08); loops.delete(l); signs.delete(l); },
-    get signs() { for (const [k, v] of signs) if (v.until < now()) signs.delete(k); return [...signs.values()].map(({ sign, s, loud }) => ({ sign, loud, angle: Math.atan2(s.y - ear.y, s.x - ear.x) - (V.turn === null ? 0 : V.turn + Math.PI / 2) })); },      // for the eyes: what can be heard and from where, as an angle on the screen
+    get signs() { for (const [k, v] of signs) if (v.until < now()) signs.delete(k); return [...signs.values()].map(({ sign, s, loud, source }) => ({ sign, loud, source, angle: Math.atan2(s.y - ear.y, s.x - ear.x) - (V.turn === null ? 0 : V.turn + Math.PI / 2) })); },      // for the eyes: what can be heard and from where, as an angle on the screen
+    pause(v) { held = v; if (v) for (const l of loops) stop(l, 0.08); },                    // pause menu, end of the round: loops are silent, and come back by themselves
     update(x, y, turn) {                                                                  // every frame: where the ear is now
-      ear.x = x; ear.y = y; if (turn !== undefined) V.turn = turn; const list = [...loops].map((l) => { const s = place({ x: l.source.x, y: l.source.y }), h = hear(s, ear, V); return { l, s, h, loud: h.gain * l.gain * (l.src ? 1.2 : 1) }; }).sort((a, b) => b.loud - a.loud);      // one that already sounds keeps its place a little longer
+      ear.x = x; ear.y = y; if (turn !== undefined) V.turn = turn; if (held) return; const list = [...loops].map((l) => { const s = place({ x: l.source.x, y: l.source.y, guide: l.guide }), h = hear(s, ear, V); return { l, s, h, loud: h.gain * l.gain * (l.src ? 1.2 : 1) }; }).sort((a, b) => b.loud - a.loud);      // one that already sounds keeps its place a little longer
       list.forEach(({ l, s, h, loud }, i) => {
-        if (l.sign) { if (loud < 0.01) signs.delete(l); else signs.set(l, { sign: l.sign, s, loud: h.gain * l.gain, until: Infinity }); }
+        if (l.sign) { if (loud < 0.01) signs.delete(l); else signs.set(l, { sign: l.sign, source: l.source, s, loud: h.gain * l.gain, until: Infinity }); }
         if (i >= most || loud < 0.01) return stop(l, 0.08); if (!l.src) { l.c = chain(); l.src = ctx.createBufferSource(); l.src.buffer = l.buffer; l.src.loop = true; l.src.playbackRate.value = l.rate; set(l.c, { ...h, gain: 0 }, s, 1, 0); l.src.connect(l.c.tone); l.src.start(now(), ((now() - l.began) * l.rate) % l.buffer.duration); }
         set(l.c, h, s, l.gain, 0.04);
       });
@@ -85,7 +86,7 @@ Without this the monster behind the wall sounds as if it stood in the room. With
 ```js
 // way.js: how a sound gets to the ear on a map of squares. solid(cx, cy) = wall. After a door has moved call changed()
 export function createWays({ cols, rows, size, solid, most = 40 }) {
-  const n = cols * rows, dist = new Float32Array(n), from = new Int32Array(n); let at = -1, heap = [];
+  const n = cols * rows, dist = new Float64Array(n), from = new Int32Array(n); let at = -1, heap = [];
   const cell = (x, y) => Math.max(0, Math.min(rows - 1, Math.floor(y / size))) * cols + Math.max(0, Math.min(cols - 1, Math.floor(x / size))), mid = (i) => ({ x: ((i % cols) + 0.5) * size, y: (Math.floor(i / cols) + 0.5) * size });
   const put = (d, i) => { let k = heap.push([d, i]) - 1; while (k && heap[(k - 1) >> 1][0] > heap[k][0]) { const p = (k - 1) >> 1; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
   const take = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; for (let k = 0; ; ) { let c = 2 * k + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[k][0] <= heap[c][0]) break; [heap[c], heap[k]] = [heap[k], heap[c]]; k = c; } } return top; };
@@ -100,7 +101,7 @@ export function createWays({ cols, rows, size, solid, most = 40 }) {
   return {
     open, find(source, ear) {                                                             // { x, y: where it seems to come from, far: length of the way, wall: 0 free, up to 1 }
       const line = Math.hypot(source.x - ear.x, source.y - ear.y); if (open(ear, source)) return { x: source.x, y: source.y, far: line, wall: 0 }; look(ear);
-      let i = cell(source.x, source.y); if (dist[i] * size > line * 2.5 + 2 * size) return { x: source.x, y: source.y, far: line * 1.5, wall: 1 };      // closed in, or a very long way round: dull, through the wall
+      let i = cell(source.x, source.y); if (dist[i] === Infinity || (!source.guide && dist[i] * size > line * 2.5 + 2 * size)) return { x: source.x, y: source.y, far: line * 1.5, wall: 1 };      // closed in, or a very long way round: dull, through the wall. With guide: true it always leads along the way
       const far = Math.max(line, dist[i] * size); let p = source; while (i >= 0 && !open(ear, p)) { i = from[i]; if (i >= 0) p = mid(i); }      // back along the way to the first place that the ear can see: the corner or the door
       const a = Math.atan2(p.y - ear.y, p.x - ear.x); return { x: ear.x + Math.cos(a) * far, y: ear.y + Math.sin(a) * far, far, wall: Math.min(0.7, 0.25 + (far - line) / (far + 1)) };
     }, changed() { at = -1; },
@@ -108,9 +109,10 @@ export function createWays({ cols, rows, size, solid, most = 40 }) {
 }
 ```
 
-- `size` can be larger than the tiles of the game. 120 x 80 squares took 0.2 ms on a computer for each new square of the ear.
+- `size` can be larger than the tiles of the game. 120 x 80 squares took about 0.5 ms on a computer for each new square of the ear.
+- `guide: true` in `loop` or `play` for things the player should find (exit, key): then the sound always leads along the way.
 - After opening or closing a door, or blowing up a wall: `ways.changed()`.
-- If the way round is more than two and a half times as long as the straight line, the sound comes dull through the wall.
+- If the way round is more than two and a half times as long as the straight line, the sound comes dull through the wall, unless it has `guide: true`.
 - Several floors: one map per floor, and other floors like a closed room (`wall: 1`).
 
 ## Step 4: put together
@@ -136,9 +138,10 @@ let before = performance.now(); requestAnimationFrame(function frame(now) {
 - `SOUNDS(ctx)` returns your buffers: loaded files, or made by code (`web-game-sound-maker`).
 - `ctx.resume()` in the first tap, without `await`: outside of a tap it never comes back.
 - Before the first tap `space` does not exist. Therefore `space?.` everywhere, and nothing is made up for afterwards.
-- When a level ends: `space.stopAll()`. When an enemy dies: `space.remove(loop)`, or it goes on snarling.
+- Pause menu, map, end of the round: `space.pause(true)`, later `space.pause(false)`. The loops come back by themselves.
+- When a level ends: `space.stopAll()`, and `space.options({ ways })` for the map of the next one. When an enemy dies: `space.remove(loop)`, or it goes on snarling.
 
-**For the eyes:** `space.signs` says what can be heard and from where. Small words or symbols around the figure or at the edge of the picture, stronger when louder. That helps people who do not hear, everybody who plays without sound, and speakers with only one channel. Give a `sign` to everything that matters for playing.
+**For the eyes:** `space.signs` says what can be heard and from where. Small words or symbols around the figure or at the edge of the picture, stronger when louder. That helps people who do not hear, everybody who plays without sound, and speakers with only one channel. Give a `sign` to everything that matters for playing. Each one also has its `source`: leave out what is in the picture already, and show the same word only once.
 
 ## Step 5: measure
 
@@ -206,13 +209,14 @@ export function result(log, view = VIEW) {                                      
 
 1. `checkSpace` for the view of the game, once more with `headphones: true`: no problems. The table belongs in the report.
 2. **No clicks:** a plain tone that drives past, is switched off, jumps from left to right: the largest jump between neighbouring samples stays below twice that of the resting tone.
-3. **Walls:** same room, next room with an open door, with a closed door, closed box: loudness, brightness and side for each.
-4. **Limits:** 30 loops, `most: 6`: never more than 6 run, all 30 have their sign.
-5. **Mono:** both sides are equal, nothing gets lost.
-6. **Turning on the spot** (first person): sounds wander the other way round. Something ahead is in the middle.
-7. **Before the first tap, pause, hidden tab, end of the level:** nothing sounds on, nothing comes all at once, no error.
-8. **Without sound:** the game can be won by the signs alone.
-9. **People:** `earTest` with two persons. NOT CHECKED if nobody listened. Do not write that it sounds real, write what was measured.
+3. **Ways:** a program that walks only towards the place `ways.find` names reaches every goal in at least ten levels of the game.
+4. **Walls:** same room, next room with an open door, with a closed door, closed box: loudness, brightness and side for each.
+5. **Limits:** 30 loops, `most: 6`: never more than 6 run, all 30 have their sign.
+6. **Mono:** both sides are equal, nothing gets lost.
+7. **Turning on the spot** (first person): sounds wander the other way round. Something ahead is in the middle.
+8. **Before the first tap, pause, hidden tab, end of the level:** nothing sounds on, nothing comes all at once, no error.
+9. **Without sound:** the game can be won by the signs alone.
+10. **People:** `earTest` with two persons. NOT CHECKED if nobody listened. Do not write that it sounds real, write what was measured.
 
 ## Output format
 

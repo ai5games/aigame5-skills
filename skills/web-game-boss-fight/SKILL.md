@@ -45,6 +45,7 @@ export const PHASES = [{ until: 0.66, use: ["slam", "sweep", "fan"], pause: 0.9 
 ```
 
 `until` is the share of the health at which the phase ends. `near` and `far` say at what distance an attack is used. An attack with several hits gets several entries in `hits`, each with its own `at` (seconds later).
+`on` can also be a function `(me, you) => ({ x, y })`, and `dir` a fixed angle in degrees (0 right, 90 down) instead of the direction to the player: beams from the upper edge, rings with the gap always at the bottom.
 `lead`: how many seconds before the hit it stops following the player, normally half of the warning. `stays: true`: shots and pools that are still there when the next attack begins.
 
 ## Step 2: one shape for drawing and for harm
@@ -56,7 +57,7 @@ The most frequent injustice is a warning that is not as large as the harm. Here 
 const RAD = Math.PI / 180;
 export const times = (a, h) => { const show = h.at ?? 0, land = show + a.warn; return { show, lock: land - (h.lead ?? a.lead ?? a.warn / 2), land, end: land + (h.last ?? 0.12) }; };      // seen from show, follows the player until lock, hurts from land to end
 export const lengthOf = (a) => Math.max(...a.hits.filter((h) => !h.stays).map((h) => times(a, h).end), a.warn);
-export function place(h, me, aim) { const from = h.on === "you" ? aim : h.on && h.on !== "me" ? h.on : me; return { x: from.x, y: from.y, a: Math.atan2(aim.y - me.y, aim.x - me.x) + (h.turn ?? 0) * RAD }; }      // on: "me" (the boss), "you" (the player), or a fixed { x, y }
+export function place(h, me, aim) { const from = h.on === "you" ? aim : typeof h.on === "function" ? h.on(me, aim) : h.on && h.on !== "me" ? h.on : me; return { x: from.x, y: from.y, a: (h.dir === undefined ? Math.atan2(aim.y - me.y, aim.x - me.x) : h.dir * RAD) + (h.turn ?? 0) * RAD }; }      // on: "me" (the boss), "you" (the player), a fixed { x, y }, or (me, you) => ({ x, y }). Points at the player, or with dir always the same way: 0 right, 90 down
 const shots = (h, p, age) => Array.from({ length: h.count }, (_, i) => { const a = p.a + (h.count > 1 ? i / (h.wide >= 360 ? h.count : h.count - 1) - (h.wide >= 360 ? 0 : 0.5) : 0) * h.wide * RAD, d = (h.start ?? 0) + h.speed * age; return { x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d }; });
 const off = (a) => Math.abs(Math.atan2(Math.sin(a), Math.cos(a)));
 export function inside(h, p, age, x, y, r) {                                              // does it touch a player with radius r at x, y?
@@ -95,7 +96,7 @@ export function createBoss({ attacks, phases, health, random = Math.random, chan
   function enter(s, seconds) { state = s; wait = seconds; on(s, now?.name); }
   return {
     get health() { return hp / health; }, get phase() { return phase; }, get state() { return state; }, get attack() { return state === "attack" ? now.name : null; },      // state: rest (walks), attack, open (can be hit well), change, dead
-    get marks() { return live.filter((l) => l.at && l.clock >= l.t.show).map((l) => ({ h: l.h, at: l.at, name: l.name, live: l.clock >= l.t.land, age: Math.max(0, l.clock - l.t.land), fill: Math.min(1, (l.clock - l.t.show) / (l.t.land - l.t.show)), lands: l.t.land - l.clock, ends: l.t.end - l.clock })); },
+    get marks() { return live.filter((l) => l.at && l.clock >= l.t.show).map((l) => ({ key: l, h: l.h, at: l.at, name: l.name, live: l.clock >= l.t.land, age: Math.max(0, l.clock - l.t.land), fill: Math.min(1, (l.clock - l.t.show) / (l.t.land - l.t.show)), locks: l.t.lock - l.clock, lands: l.t.land - l.clock, ends: l.t.end - l.clock })); },
     tick(dt, me, you) {
       if (state === "dead") return;
       for (const l of live) { l.clock += dt; if (!l.at || l.clock < l.t.lock) l.at = place(l.h, me, you); if (!l.hit && l.clock >= l.t.land) { l.hit = true; on("hit", l.name); } } live = live.filter((l) => l.clock < l.t.end);
@@ -194,7 +195,7 @@ export function checkPairs(attacks, phases, { world, player, free = within(world
 - `dash`: the share of places from which walking is not enough. If it is above 0, the player must have learned the dash before. The check takes into account that it may just have been used. A dash that protects carries the player through nearly everything, even through a circle as large as the arena: so read this column, not only the problems.
 - "Never hits anybody who simply stands there": the attack can go, or its aim is broken.
 - `checkPairs` lets the next attack begin while things from the last one are still in the air.
-- Pillars and pits: hand over your own `free(x, y, r)`, and `stand` with the places where your boss really stands.
+- Pillars and pits: hand over your own `free(x, y, r)`, and `stand` with the places where your boss really stands (`{ x, y, r }`, `r` = its body).
 - The search knows the way through in advance, people do not. So it finds what is **impossible**, but does not show that something is easy. That is what step 5 is for.
 
 ## Step 5: let a program fight
@@ -202,28 +203,32 @@ export function checkPairs(attacks, phases, { world, player, free = within(world
 ```js
 // fights.js: a program fights the whole boss many times. It sees only the marks, late, and overlooks some
 import { createBoss } from "./boss.js";
-import { inside } from "./shapes.js";
+import { inside, place } from "./shapes.js";
 export const rng = (n) => () => { n = (n + 0x6d2b79f5) | 0; let t = Math.imul(n ^ (n >>> 15), 1 | n); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-export function fight({ attacks, phases, health, world, player, boss: B }, { seed = 1, skill = 0.5, dodge = true, longest = 400 } = {}) {      // player: also { hearts, spare, reach, damage, every }. boss: { r, speed, keep }
-  const random = rng(seed * 7919 + 13), react = 0.55 - 0.35 * skill, miss = 0.4 * (1 - skill) ** 2, out = { won: false, seconds: 0, lost: {}, seen: {}, phases: phases.map(() => 0), dry: 0, left: 0 };
-  const me = { x: world.x + world.w / 2, y: world.y + world.h * 0.3 }, you = { x: world.x + world.w / 2, y: world.y + world.h * 0.8 }, D = player.dash, dt = 1 / 60, marked = new Map(), hold = (p, r) => { p.x = Math.max(world.x + r, Math.min(world.x + world.w - r, p.x)); p.y = Math.max(world.y + r, Math.min(world.y + world.h - r, p.y)); return p; };
-  let hearts = player.hearts, spare = 0, swing = 0, cool = 0, dash = 0, dir = null, think = 0, dry = 0; const boss = createBoss({ attacks, phases, health, random, on: (w, n) => { if (w === "warn") out.seen[n] = (out.seen[n] ?? 0) + 1; } });
-  const hurtsAt = (marks, d, speed, quick) => { let bad = 0; const p = { ...you }; for (let t = 0.05; t <= 1.5; t += 0.05) { const v = quick && t > D.time ? 0 : speed; if (d) { p.x += d[0] * v * 0.05; p.y += d[1] * v * 0.05; hold(p, player.r); } if (quick && t <= D.safe) continue; for (const m of marks) if (t >= m.lands && t < m.ends && inside(m.h, m.at, t - m.lands, p.x, p.y, player.r + 4)) bad++; } return bad; };
+const hold = (p, w, r) => { p.x = Math.max(w.x + r, Math.min(w.x + w.w - r, p.x)); p.y = Math.max(w.y + r, Math.min(w.y + w.h - r, p.y)); return p; };
+export function createFighter({ world, player, skill = 0.5, dodge = true, random = Math.random, off, body = 0 }) {      // decides like a person: call it in every step of your own game too. off(p, me, state, skill) = how far p is from where it likes to be. body = radius of the boss if touching it hurts
+  const react = 0.55 - 0.35 * skill, miss = 0.4 * (1 - skill) ** 2, marked = new WeakMap(), D = player.dash, dirs = [null, ...Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)])]; let due = 0, dir = null;
+  const harm = (marks, you, me, d, speed, quick) => { let bad = 0; const at = marks.map((m) => (m.locks > 0 ? null : m.at));      // one that still follows will land where the player is at that moment
+    const p = { x: you.x, y: you.y }, close = Math.hypot(p.x - me.x, p.y - me.y); for (let t = 0.05; t <= 1.5; t += 0.05) { const v = quick && t > D.time ? 0 : speed; if (d) { p.x += d[0] * v * 0.05; p.y += d[1] * v * 0.05; hold(p, world, player.r); } if (body && !(quick && t <= D.safe) && t < 0.6) { const d = Math.hypot(p.x - me.x, p.y - me.y); if (d < body + player.r + 8 && d < close) bad++; } marks.forEach((m, i) => { if (!at[i] && t >= m.locks) at[i] = place(m.h, me, p); if (!(quick && t <= D.safe) && t >= m.lands && t < m.ends && inside(m.h, at[i], t - m.lands, p.x, p.y, player.r + 7)) bad++; }); } return bad; };
+  return (t, marks, you, me, state, canDash = false, busy = false) => {                                 // t = seconds of the game. busy: in the middle of a dash. Returns { dir: [x, y] or null, dash }
+    for (const m of marks) if (!marked.has(m.key)) marked.set(m.key, { from: t + react * (0.75 + 0.5 * random()), miss: random() < miss }); if (busy) due = t; if (busy || t < due) return { dir, dash: false }; due = t + 0.07 + 0.06 * random();      // about ten decisions a second, never quite the same: otherwise 200 fights are one fight
+    const known = dodge ? marks.filter((m) => !marked.get(m.key).miss && t >= marked.get(m.key).from) : [], rate = (d, speed, quick) => { const p = { x: you.x + (d ? d[0] * speed * 0.2 : 0), y: you.y + (d ? d[1] * speed * 0.2 : 0) }; return harm(known, you, me, d, speed, quick) * 1000 + off(p, me, state, skill); };
+    const best = (list, speed, quick) => list.map((d) => [rate(d, speed, quick), d]).sort((a, b) => a[0] - b[0])[0], walk = best(dirs, player.speed, false); dir = walk[1];
+    if (walk[0] >= 1000 && D && canDash) { const jump = best(dirs.slice(1), D.speed, true); if (jump[0] < walk[0]) return { dir: (dir = jump[1]), dash: true }; } return { dir, dash: false };
+  };
+}
+const near = (B, player) => (p, me, state, skill) => Math.abs(Math.hypot(p.x - me.x, p.y - me.y) - B.r - (state === "attack" ? player.reach + 40 * (1 - skill) + 20 : player.reach * 0.8));
+const follow = (B) => (me, you, state, dt) => { const d = Math.hypot(you.x - me.x, you.y - me.y); if (state === "rest" && d > B.keep) { me.x += ((you.x - me.x) / d) * B.speed * dt; me.y += ((you.y - me.y) / d) * B.speed * dt; } };
+export function fight({ attacks, phases, health, world, player, boss: B, from, off = near(B, player), move = follow(B), hits = (you, me) => Math.hypot(you.x - me.x, you.y - me.y) <= player.reach + B.r }, { seed = 1, skill = 0.5, dodge = true, longest = 400 } = {}) {      // player: also { hearts, spare, reach, damage, every }. boss: { r, speed, keep, body: true if touching it hurts }. For other rules hand over off, move and hits(you, me)
+  const random = rng(seed * 7919 + 13), out = { won: false, seconds: 0, lost: {}, seen: {}, phases: phases.map(() => 0), dry: 0, left: 0 }, D = player.dash, dt = 1 / 60;
+  const me = { x: world.x + world.w / 2, y: world.y + world.h * 0.3, ...from }, you = { x: world.x + world.w / 2, y: world.y + world.h * 0.8 }, think = createFighter({ world, player, skill, dodge, random, off, body: B.body ? B.r : 0 });
+  let hearts = player.hearts, spare = 0, swing = 0, cool = 0, dash = 0, dir = null, dry = 0; const boss = createBoss({ attacks, phases, health, random, on: (w, n) => { if (w === "warn") out.seen[n] = (out.seen[n] ?? 0) + 1; } });
   while (out.seconds < longest) {
-    out.seconds += dt; dry += dt; out.phases[boss.phase] += dt; swing -= dt; spare -= dt; cool -= dt; const gap = Math.hypot(you.x - me.x, you.y - me.y);
-    if (boss.state === "rest" && gap > B.keep) { me.x += ((you.x - me.x) / gap) * B.speed * dt; me.y += ((you.y - me.y) / gap) * B.speed * dt; } boss.tick(dt, me, you);
-    const marks = boss.marks; for (const m of marks) if (!marked.has(m.h) || m.age === 0 && m.fill < 0.03) { if (!marked.has(m.h) || marked.get(m.h).at < out.seconds - 0.3) marked.set(m.h, { at: out.seconds, miss: random() < miss }); }
-    if (dash > 0) { dash -= dt; you.x += dir[0] * D.speed * dt; you.y += dir[1] * D.speed * dt; hold(you, player.r); }
-    else {
-      if ((think -= dt) <= 0) {                                                           // ten decisions a second
-        think = 0.1; const known = dodge ? marks.filter((m) => { const k = marked.get(m.h); return !k.miss && out.seconds - k.at >= react; }) : [], want = boss.state === "attack" ? player.reach + 40 * (1 - skill) + 20 : player.reach * 0.8, dirs = [null, ...Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)])];
-        const rate = (d, speed, quick) => { const p = d ? { x: you.x + d[0] * speed * 0.2, y: you.y + d[1] * speed * 0.2 } : you; return hurtsAt(known, d, speed, quick) * 1000 + Math.abs(Math.hypot(p.x - me.x, p.y - me.y) - want - B.r); };
-        const walk = dirs.map((d) => [rate(d, player.speed, false), d]).sort((a, b) => a[0] - b[0])[0]; dir = walk[1]; if (walk[0] >= 1000 && D && cool <= 0) { const best = dirs.slice(1).map((d) => [rate(d, D.speed, true), d]).sort((a, b) => a[0] - b[0])[0]; if (best[0] < walk[0]) { dir = best[1]; dash = D.time; cool = D.again; } }
-      }
-      if (dir && dash <= 0) { you.x += dir[0] * player.speed * dt; you.y += dir[1] * player.speed * dt; hold(you, player.r); }
-    }
-    if (swing <= 0 && gap <= player.reach + B.r && boss.hurt(player.damage)) { swing = player.every; out.dry = Math.max(out.dry, dry); dry = 0; }
-    const hit = spare <= 0 && !(dash > 0 && D.time - dash <= D.safe) && boss.touches(you.x, you.y, player.r); if (hit) { hearts -= hit.h.damage ?? 1; spare = player.spare; out.lost[hit.name] = (out.lost[hit.name] ?? 0) + (hit.h.damage ?? 1); }
+    out.seconds += dt; dry += dt; out.phases[boss.phase] += dt; swing -= dt; spare -= dt; cool -= dt; move(me, you, boss.state, dt); boss.tick(dt, me, you);
+    const go = think(out.seconds, boss.marks, you, me, boss.state, cool <= 0, dash > 0); if (dash > 0) dash -= dt; else { dir = go.dir; if (go.dash) { dash = D.time; cool = D.again; } }
+    if (dir) { const v = dash > 0 ? D.speed : player.speed; you.x += dir[0] * v * dt; you.y += dir[1] * v * dt; hold(you, world, player.r); }
+    if (swing <= 0 && hits(you, me) && boss.hurt(player.damage)) { swing = player.every; out.dry = Math.max(out.dry, dry); dry = 0; }
+    const hit = spare <= 0 && !(dash > 0 && D.time - dash <= D.safe) && (boss.touches(you.x, you.y, player.r) ?? (B.body && Math.hypot(you.x - me.x, you.y - me.y) < B.r + player.r ? { h: {}, name: "body" } : null)); if (hit) { hearts -= hit.h.damage ?? 1; spare = player.spare; out.lost[hit.name] = (out.lost[hit.name] ?? 0) + (hit.h.damage ?? 1); }
     if (boss.state === "dead") { out.won = true; break; } if (hearts <= 0) break;
   }
   out.left = Math.max(0, hearts); return out;
@@ -256,9 +261,9 @@ It sees only the marks, late, and overlooks some of them: beginner, usual, good.
 
 | | Won | Seconds | Hearts left of 5 | Most harm by |
 |---|---|---|---|---|
-| Beginner | 67 % | 39 | 2 | slam, sweep |
-| Usual | 99 % | 37 | 4 | ring |
-| Good | 100 % | 33 | 5 | ring |
+| Beginner | 64 % | 38 | 2 | sweep, ring |
+| Usual | 98 % | 38 | 4 | sweep, ring |
+| Good | 100 % | 34 | 5 | ring |
 
 That is a boss for the first third of a game. For a later one, aim at 10 to 30 % for the beginner and 40 to 70 % for the usual one.
 
@@ -267,7 +272,8 @@ That is a boss for the first third of a game. For a later one, aim at 10 to 30 %
 - **Too easy:** less pause, or a second hit. More health only makes it longer.
 - `unseen`: the fight is over before this attack has come. Put it into an earlier phase or give the phase more health.
 - The program is steadier than people and never gets nervous. Fight ten times yourself: if you lose much more often than "usual", go by your own numbers.
-- If your game has other rules (ranged weapons, shields, pillars), change `fight` accordingly, otherwise it judges a different game.
+- **Other rules** (here: a sword and a boss that follows): hand them over in `survey({ ... })`, otherwise it judges a different game. `hits(you, me)`: does the player hit from here? `off(p, me, state, skill)`: how far is `p` from where the player likes to be? `move(me, you, state, dt)`: how the boss walks. `boss.body: true`: touching it hurts. A ship that shoots upwards: `hits: (you, me) => Math.abs(you.x - me.x) < 50`.
+- **Compare it with the real game.** `createFighter` gives the same program for your own game loop: `const go = think(seconds, boss.marks, you, me, boss.state, canDash, dashing)` in every step, then `go.dir` and `go.dash` instead of the keys. Let both fight 200 times. If the shares of victories are far apart (34 % and 1 % in one trial, partly because touching the boss hurt only in the real game), a rule is missing in `survey`.
 
 ## Step 6: put together
 
@@ -305,7 +311,7 @@ start(); let before = performance.now(); requestAnimationFrame(function frame(no
 ```
 
 - **Warning and harm look different:** dashed and filling up, then solid with a bright edge. Not only yellow and red. A pale copy shows where a ring, beam or shot will move.
-- **Defeat:** say how far it got, one key, and the fight runs again within a second. No walk back, no speech twice.
+- **Defeat:** say how far it got, one key, and the fight runs again within a second. No walk back, no speech twice, no pause between waves that the game makes elsewhere. In a game with a score, practice against the boss alone gives no record.
 - **Help after three defeats:** longer warnings, the same fight. Say so, and offer to switch it off.
 - The notches in the health bar tell that something new is coming. Save before the boss, never in the middle.
 - Flashes and shaking: at most three flashes a second, and a switch for both (`game-accessibility`).
