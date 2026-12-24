@@ -17,7 +17,7 @@ between, and are played by a program before a person has to find out that number
 
 ## Step 1: a table of enemies
 
-| Kind | Asks the player to | Threat | From wave | At most at once |
+| Kind | Asks the player to | Threat | From wave | At most in one wave |
 |---|---|---|---|---|
 | Walker | aim and keep a distance | 1 | 1 | |
 | Runner | react at once | measure | 3 | |
@@ -168,7 +168,7 @@ function update(dt) { if (paused) return; spawner.tick(dt); /* marks count down 
 
 ```markdown
 # Waves: <game>
-| Kind | Asks for | Threat (measured) | From | At most |
+| Kind | Asks for | Threat (measured) | From | At most in one wave |
 |---|---|---|---|---|
 | Wave | Threat | Enemies | New | Beginner lost | Good player lost | Seconds |
 |---|---|---|---|---|---|---|
