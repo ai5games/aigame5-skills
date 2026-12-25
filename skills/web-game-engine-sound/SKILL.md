@@ -38,6 +38,7 @@ export const unit = (x, or = 0) => Number.isFinite(x) ? Math.min(1, Math.max(0, 
 export const mix = (a, b, t) => a + (b - a) * t;
 export const sweep = (a, b, t) => a * (b / a) ** t;                                              // for pitches: equal steps sound equal
 
+// The state may carry loud, from 0 to 1: { value: 0.7, loud: 0.3 } for something farther away.
 // build(ctx, gate) makes the nodes, joins them to gate and returns { sources, apply(state, to) }. apply returns the loudness.
 export function createHeld(ctx, out, build, { hold = 0.3, fade = 0.06 } = {}) {
   let now = null, last = -1, ends = -1;
@@ -59,7 +60,7 @@ export function createHeld(ctx, out, build, { hold = 0.3, fade = 0.06 } = {}) {
       last = at; ends = at + hold + fade * 8;
       const level = now.apply(state, to(at, now.fresh)); now.fresh = false;
       const g = now.gate.gain; g.cancelScheduledValues(at);
-      g.setTargetAtTime(Number.isFinite(level) ? level : 0, at, fade / 2);
+      g.setTargetAtTime(Number.isFinite(level) ? level * unit(state?.loud, 1) : 0, at, fade / 2);
       g.setTargetAtTime(0, at + hold, fade);                 // the way out is always planned already
       for (const s of now.sources) s.stop(ends);             // the last call counts
     },
@@ -75,6 +76,8 @@ export function createHeld(ctx, out, build, { hold = 0.3, fade = 0.06 } = {}) {
 
 Every `set()` already plans the end: if no other call follows within 0.3 s, the sound fades out, and its parts are thrown away. That is why **there is nothing to do for pause, game over, a hidden tab, a change of scene or an error in the game**. The game stops calling, and it is quiet. When it calls again, the sound comes back.
 Therefore call `set()` in every frame of the running game, also when the value is 0, and never from the pause menu.
+
+**`loud`** makes any of these sounds quieter without changing its character: `roll.set({ value: 0.85, loud: 0.3 })`, `motor.set({ revs, gas, loud })`. It is meant for things that come closer: `loud = 1 / (1 + (distance / 260) ** 2)`, with half the visible width in place of 260.
 
 ## Step 3: the engine
 
@@ -186,6 +189,7 @@ export function createGears({ top, gears = 5, up = 0.94, down = 0.62, pause = 0.
 - `air: true` while the wheels do not touch the ground: the engine howls, and a jump feels twice as high.
 - `shifted` is 1 or -1 in the moment of changing: a good place for a small jerk of the picture.
 - For a boat, a plane or a kart without gears: `gears: 1`.
+- **A game that starts fast and hardly gets faster**, such as an endless runner, stays in one gear and drones. Give it only what comes on top of the start: with speeds from 7 to 11, `createGears({ top: 5 })` and `gears.update(dt, speed - 6.5, 1)`. Now a minute goes through all five gears.
 - Cars of the computer: one `createGears` for each. Their gas is what their steering program wants.
 
 ## Step 5: the others, and recordings
@@ -227,7 +231,7 @@ export function createFollow(ctx, out, kind, options) {
       sum.gain.value = 1 - depth / 2; s.connect(g).connect(sum.gain); sources.push(s); moves.push((v, to) => to(s.frequency, sweep(a, b, v), 0.1));
     }
     sum.connect(gate);
-    return { sources, apply(value, to) { const v = unit(value); for (const m of moves) m(v, to); return p.level * v ** p.curve; } };
+    return { sources, apply(value, to) { const v = unit(value?.value ?? value); for (const m of moves) m(v, to); return p.level * v ** p.curve; } };
   }, options);
 }
 ```
@@ -345,6 +349,10 @@ requestAnimationFrame(function frame(now) { const dt = Math.min(0.05, (now - las
 - Give `out` the effects channel of your mixer, if there is one (`web-game-sounds`), so that the volume slider counts here too.
 - **Loudness:** these sounds are always there, so they stay below everything else. They come out at about -21 dB at full revs. An explosion should be clearly louder.
 - **Several cars:** the own one and the two or three nearest. For the rest do not call `set()`. Eight engines cost about 1.3 % of one computer core in the measurement, so the ear is the limit, not the machine. Direction and distance: use the node of `web-game-positional-sound` as `out`.
+- **Loudness in an existing game:** the effects there may be much quieter than -21 dB. Put a gain in front, `out.gain.value = 0.5`, and compare with the quietest effect that people must hear.
+- **The game makes its `AudioContext` only at the first tap:** then make the sounds there too, `winch ??= createFollow(ctx, out, "winch")`. That took under 4 ms in the measurement. If the game has a switch for the sound, do not call `set()` while it is off.
+- **Take the old sound out:** the timer that played a click every 0.1 s, the loop with its own `pause()`. Otherwise both play.
+- **No game loop**, for example a car in a garage that revs once when tapped: a short loop of its own, `requestAnimationFrame` for 1.6 s, revs up with `gas: 1` for 0.45 s and then down with `gas: 0`. A new tap ends the old loop, and another car calls `stop()` on the one before.
 - The countdown before a race: `gears.update(dt, 0, gas)` and the player can already play with the gas.
 - A switch for the engine alone is worth it. Some people love it and others turn off all the sound because of it.
 
@@ -414,6 +422,7 @@ It measures mistakes, not beauty. **Whether it sounds like a tractor only a pers
 | Drones at top speed | The last gear reaches the end of the revs | 1.12 in `reach`, a little higher if needed |
 | Jumps between two gears | The same speed for up and down | `down` clearly below `up`, 0.62 and 0.94 |
 | Rings on after game over | `set()` is still called by a loop behind the screen | Call it only where the rules of the game run |
+| One tone for minutes | The speed hardly changes | Only the part above the start speed, step 4 |
 | Stutters | Fewer than four calls a second | A game this slow: `{ hold: 0.6 }` as the last value |
 | Clicks at every start | Volume set and then cancelled in the same moment | `new GainNode(ctx, { gain: 0 })` as in `held.js` |
 | Nothing at all | The sound is asleep until the first tap | `web-game-no-sound` |

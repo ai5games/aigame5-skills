@@ -51,12 +51,13 @@ const whole = (x) => Number.isSafeInteger(x) && x >= 0;
 // max: how often it can be bought, 1 for a single thing, Infinity for supplies | price: number, list or (owned) => number
 // value: (owned) => number, what the player gets from it | needs: { otherId: count }
 export function createShop(goods, saved) {
-  const by = new Map(goods.map((g) => [g.id, g])), s = tidy(goods, saved); let undo = [];
+  const by = new Map(goods.map((g) => [g.id, g])), ids = (list) => list && [...list].filter((id) => by.has(id)); let s = tidy(goods, saved), undo = [];
   const count = (id) => s.owned[id] ?? 0, price = (g, n = count(g.id)) => Math.round(at(g.price, n));
   function offer(id) {
     const g = by.get(id); if (!g) throw new Error(`shop: "${id}" is not on sale`);
     const n = count(id), missing = Object.entries(g.needs ?? {}).filter(([k, c]) => count(k) < c).map(([k, count]) => ({ id: k, name: by.get(k).name, count }));
     const base = { id, owned: n, max: g.max ?? 1, now: g.value?.(n), next: undefined, price: null, short: 0, missing };
+    if (s.stock && !s.stock.includes(id)) return { ...base, state: "away" };
     if (n >= base.max) return { ...base, state: "full" };
     const p = price(g); base.price = p; base.next = g.value?.(n + 1); base.short = Math.max(0, p - s.money);
     return { ...base, state: missing.length ? "locked" : base.short ? "short" : "buy" };
@@ -74,18 +75,23 @@ export function createShop(goods, saved) {
     earn(n) { if (!whole(n)) throw new Error("shop: earn needs a whole number from 0 up, not " + n); s.money = Math.min(Number.MAX_SAFE_INTEGER, s.money + n); },
     // supplies are used up in the game
     use(id) { if (!count(id)) return false; s.owned[id]--; undo = undo.filter((u) => u.id !== id); return true; },
+    // Only these are on sale this time. Without a list: everything. It is saved too, or people would load the page again until they like the offer.
+    stock(list) { const l = ids(list); if (l) s.stock = l; else delete s.stock; undo = []; },
+    // A new round that starts from nothing, or another save. The screen stays as it is.
+    load(saved) { s = tidy(goods, saved); undo = []; },
     // Taking back, last one first, for the full price. Until close() is called.
     get last() { return undo.at(-1) ?? null; },
     undo() { const u = undo.pop(); if (!u) return null; s.owned[u.id]--; s.money += u.paid; return u; },
     close() { undo = []; },
-    save: () => ({ money: s.money, owned: { ...s.owned } }),          // one object, saved with one write
+    save: () => ({ ...s, owned: { ...s.owned } }),          // one object, saved with one write
   };
 }
 
 // Takes whatever lies in the storage and makes something valid of it.
 export function tidy(goods, saved) {
   const owned = {}; for (const g of goods) { const n = saved?.owned?.[g.id]; if (whole(n) && n > 0) owned[g.id] = Math.min(n, g.max ?? 1); }
-  return { money: whole(saved?.money) ? saved.money : 0, owned };
+  const was = Array.isArray(saved?.stock) && saved.stock, stock = was && was.filter((id) => goods.some((g) => g.id === id));
+  return { money: whole(saved?.money) ? saved.money : 0, owned, ...(stock && (stock.length || !was.length) && { stock }) };
 }
 
 // Mistakes in the list itself. Call it in a test, not in the game.
@@ -110,6 +116,10 @@ export function checkGoods(goods) {
 - **Whole numbers only.** With 0.1 coins there comes a day when 0.30000000000000004 is on the screen. Count in the smallest unit.
 - **`buy(id, seen)` gets the price that stood on the button.** If it is another one by now, nothing happens. So nobody ever pays something they have not seen.
 - **`undo` instead of "are you sure?".** A question before every purchase is annoying after the third time. Taking back costs nothing until the shop is closed, and then it is over: otherwise people play with borrowed upgrades.
+- **Not everything every time:** `shop.stock(["tnt", "boots", "map"])` before opening puts only these on sale. It is saved with the money, so loading the page again does not bring a new offer.
+- **Things that last one round:** `max: 1`, and in `onClose` use them up: `if (shop.use("boots")) fast = true`. Until then they can still be taken back.
+- **Prices that rise with the level:** `price: () => 75 + 10 * level`. Set `level` before the shop opens, not while it is open.
+- **A new run that starts from nothing:** `shop.load()`. The screen stays.
 - Selling for less than the price is left out on purpose. If you want it, `use(id)` and `earn(price)`, and check that nobody earns by buying and selling.
 - `tidy` repairs whatever lies in the storage. Things that are no longer on sale disappear. If players paid for them, give the price back when you take something out.
 
@@ -125,9 +135,12 @@ const EN = {
 const make = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
 const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };                   // no write, no work for the browser
 
-export function createShopView(shop, { root = document.body, words = {}, onBuy = () => {}, onClose = () => {}, number = (n) => n.toLocaleString("en").replaceAll(",", " "), show = (id, v) => String(v), guard = 300 } = {}) {
-  const w = { ...EN, ...words }, rows = new Map(), money = make("strong", "shop-money"), say = make("p", "shop-say"), list = make("ul", "shop-list");
-  const undo = make("button", "shop-undo", w.undo), close = make("button", "shop-close", w.close), title = make("h2", "", w.title), box = make("dialog", "shop", make("header", "", title, money), list, make("footer", "", undo, close), say);
+// "6 per second", "8 per second": the unit once is enough, and it fits on a phone
+const change = (a, b) => { const unit = /[^\d]*$/; return `${a.match(unit)[0] === b.match(unit)[0] ? a.replace(unit, "") : a} \u2192 ${b}`; };
+
+export function createShopView(shop, { root = document.body, words = {}, onBuy = () => {}, onClose = () => {}, extra = null, number = (n) => n.toLocaleString("en").replaceAll(",", " "), show = (id, v) => String(v), guard = 300 } = {}) {
+  const w = { ...EN, ...words }, rows = new Map(), money = make("strong", "shop-money"), say = make("p", "shop-say"), list = make("ul", "shop-list"), body = make("div", "shop-body", ...(extra ? [extra] : []), list);
+  const undo = make("button", "shop-undo", w.undo), close = make("button", "shop-close", w.close), title = make("h2", "", w.title), box = make("dialog", "shop", make("header", "", title, money), body, make("footer", "", undo, close), say);
   undo.type = close.type = "button"; say.setAttribute("role", "status"); title.id = "shop-title"; box.setAttribute("aria-labelledby", title.id);
   for (const g of shop.goods) {
     const name = make("strong", "shop-name", g.name), level = make("span", "shop-level"), text = make("span", "shop-text", g.text ?? ""), effect = make("span", "shop-effect"), price = make("span", "shop-price"), note = make("span", "shop-note");
@@ -141,10 +154,11 @@ export function createShopView(shop, { root = document.body, words = {}, onBuy =
     put(money, w.money(number(shop.money)));
     for (const r of rows.values()) {
       const o = shop.offer(r.g.id), full = o.state === "full", v = (x) => show(r.g.id, x);
+      const away = o.state === "away"; if (r.li.hidden !== away) r.li.hidden = away; if (away) { r.shown = null; continue; }
       if (r.shown !== null && o.price !== r.shown) r.since = performance.now();                    // another price: a short rest for this button
       r.shown = o.price ?? -1; if (r.li.dataset.state !== o.state) r.li.dataset.state = o.state;
       put(r.level, full && o.max === 1 ? "" : o.max === Infinity ? w.count(o.owned) : o.max > 1 ? `${o.owned}/${o.max}` : "");
-      put(r.effect, o.now === undefined ? "" : full ? v(o.now) : `${v(o.now)} \u2192 ${v(o.next)}`);
+      put(r.effect, o.now === undefined ? "" : full ? v(o.now) : change(v(o.now), v(o.next)));
       put(r.price, full ? (o.max === 1 ? w.owned : w.full) : w.price(number(o.price)));
       put(r.note, o.state === "locked" ? w.needs(o.missing) : o.state === "short" ? w.short(number(o.short)) : "");
       const off = String(o.state !== "buy"); if (r.button.getAttribute("aria-disabled") !== off) r.button.setAttribute("aria-disabled", off);
@@ -173,7 +187,7 @@ export function createShopView(shop, { root = document.body, words = {}, onBuy =
   list.addEventListener("click", (e) => { const b = e.target.closest(".shop-buy"); if (!b) return; if (holding && e.detail) { holding = false; return; } press(b.dataset.id); });
   undo.onclick = () => { const u = shop.undo(); refresh(); if (!u) return; put(say, w.back(rows.get(u.id).g.name, w.money(number(shop.money)))); onBuy({ ok: true, undone: true, ...u }, shop.save()); };
 
-  const buttons = () => [...rows.values()].map((r) => r.button).concat(undo, close);
+  const buttons = () => [...rows.values()].filter((r) => !r.li.hidden).map((r) => r.button).concat(undo, close);
   function move(d) { const all = buttons(), i = all.indexOf(document.activeElement), next = all[Math.min(all.length - 1, Math.max(0, i + d))]; next.focus(); next.scrollIntoView({ block: "nearest" }); }
   box.addEventListener("keydown", (e) => {
     e.stopPropagation();                                            // the game behind must not hear it
@@ -189,7 +203,7 @@ export function createShopView(shop, { root = document.body, words = {}, onBuy =
   close.onclick = hide; box.addEventListener("cancel", (e) => { e.preventDefault(); hide(); });
   return {
     refresh, get open() { return box.open; }, close: hide,
-    show() { if (box.open) return; put(say, ""); refresh(); for (const r of rows.values()) r.since = -1e9; box.showModal(); list.scrollTop = 0; ([...rows.values()].find((r) => r.li.dataset.state === "buy")?.button ?? close).focus(); seen = false; pads(); },
+    show() { if (box.open) return; put(say, ""); refresh(); for (const r of rows.values()) r.since = -1e9; box.showModal(); body.scrollTop = 0; ([...rows.values()].find((r) => r.li.dataset.state === "buy")?.button ?? close).focus(); seen = false; pads(); },
     destroy() { stop(); box.remove(); for (const e of ["pointerup", "pointercancel", "blur"]) removeEventListener(e, stop); },
   };
 }
@@ -200,6 +214,7 @@ export function createShopView(shop, { root = document.body, words = {}, onBuy =
 - **A double click buys one.** After every purchase the price is another one, and for 0.3 s the button does not take it. For supplies, holding the button buys one after the other.
 - `refresh()` may run in every frame while money keeps coming in. If nothing is different it writes nothing.
 - `words` takes the texts for other languages, `show(id, value)` the numbers with their unit, `number` the way big numbers are written.
+- `extra` takes an element of your own above the list, such as the shopkeeper or the goal of the next level. It scrolls along. `icon` may be a text or an element, for example an `<img>`.
 - `onBuy` comes after every purchase, also after taking back. Save there.
 
 ## Step 4: put it in
@@ -216,33 +231,36 @@ The page with the look of the shop, and a small game around it:
   html, body { margin: 0; height: 100%; background: #10261f; color: #fff; font: 16px system-ui, sans-serif; overflow: hidden; }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
-  .shop { box-sizing: border-box; width: min(560px, 100vw - 16px); max-width: none; max-height: calc(100dvh - 16px); padding: 0; border: 0; border-radius: 12px; background: #f6f3ea; color: #1d1a14; overflow: hidden; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .shop { box-sizing: border-box; margin: auto; width: min(560px, 100vw - 16px); max-width: none; max-height: calc(100dvh - 16px); padding: 0; border: 0; border-radius: 12px; background: var(--paper); color: var(--ink); line-height: 1.35; overflow: hidden; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
   .shop[open] { display: flex; flex-direction: column; }
   .shop::backdrop { background: #000a; }
   .shop header, .shop footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; flex: none; }
-  .shop header { background: #1f4d3d; color: #fff; }
+  .shop header { background: var(--head); color: var(--on); }
   .shop h2 { margin: 0; font-size: 1.15rem; }
   .shop-money { font-variant-numeric: tabular-nums; }
-  .shop-list { list-style: none; margin: 0; padding: 0 14px; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
-  .shop { --buy: 116px; }
-  .shop-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) var(--buy); gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid #d8d1bd; }
+  .shop-body { overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
+  .shop-list { list-style: none; margin: 0; padding: 0 14px; }
+  .shop-list li[hidden] { display: none; }
+  .shop { --paper: #f6f3ea; --ink: #1d1a14; --soft: #5a5343; --line: #d8d1bd; --head: #1f4d3d; --go: #1f6b50; --on: #fff; --off: #ded8c8; --off-ink: #4d4738; --yes: #0b7a4b; --buy: 116px; }
+  .shop-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) var(--buy); gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .shop-list li:not(:has(.shop-icon)) { grid-template-columns: minmax(0, 1fr) var(--buy); }
   .shop-icon { font-size: 1.6rem; width: 2rem; text-align: center; }
+  .shop-icon > * { display: block; width: 100%; height: auto; }
   .shop-info { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; hyphens: auto; }
   .shop-head { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; }
-  .shop-level, .shop-text { font-size: 0.875rem; color: #5a5343; }
+  .shop-level, .shop-text { font-size: 0.875rem; color: var(--soft); }
   .shop-effect { font-variant-numeric: tabular-nums; min-height: 1.3em; }
-  .shop button { font: inherit; min-height: 48px; border: 0; border-radius: 8px; padding: 4px 10px; background: #1f6b50; color: #fff; cursor: pointer; }
-  .shop-buy { display: grid; align-content: center; justify-items: center; width: var(--buy); overflow-wrap: anywhere; }
+  .shop button { all: unset; box-sizing: border-box; min-height: 48px; border-radius: 8px; padding: 4px 10px; background: var(--go); color: var(--on); text-align: center; cursor: pointer; }   /* unset: a game often has its own rules for buttons in a dialog */
+  .shop .shop-buy { display: grid; align-content: center; justify-items: center; width: var(--buy); overflow-wrap: anywhere; }
   .shop-price { font-weight: 700; font-variant-numeric: tabular-nums; }
   .shop-note { font-size: 0.8125rem; line-height: 1.2; }
   .shop-note:empty { display: none; }
-  .shop button[aria-disabled="true"] { background: #ded8c8; color: #4d4738; cursor: default; }
+  .shop button[aria-disabled="true"] { background: var(--off); color: var(--off-ink); cursor: default; }
   .shop button:focus-visible { outline: 3px solid #d9480f; outline-offset: 2px; }
-  .shop-say { flex: none; margin: 0; padding: 0 14px 10px; min-height: 1.3em; font-size: 0.875rem; }
+  .shop .shop-say { flex: none; margin: 0; color: inherit; padding: 0 14px 10px; min-height: 1.3em; font-size: 0.875rem; }
   .shop li.yes .shop-effect { animation: yes 0.5s; } .shop li.no .shop-note { animation: no 0.25s; }
   @media (max-width: 400px) { .shop { --buy: 96px; } .shop-list { padding: 0 10px; } .shop-list li { gap: 8px; } .shop-icon { font-size: 1.25rem; width: 1.5rem; } }
-  @keyframes yes { from { color: #0b7a4b; transform: translateX(6px); } } @keyframes no { 30% { transform: translateX(-4px); } 60% { transform: translateX(4px); } }
+  @keyframes yes { from { color: var(--yes); transform: translateX(6px); } } @keyframes no { 30% { transform: translateX(-4px); } 60% { transform: translateX(4px); } }
   @media (prefers-reduced-motion: reduce) { .shop li { animation: none !important; } .shop li * { animation: none !important; } }
 </style>
 <canvas id="view"></canvas>
@@ -291,7 +309,9 @@ requestAnimationFrame(function frame(now) { const dt = Math.min(0.05, (now - las
 - **Money and goods are saved together with one write.** Two entries can drift apart, and then somebody has paid and has nothing.
 - The game must stand still while the shop is open. `showModal` keeps clicks away from it, `stopPropagation` the keys.
 - When the shop closes, start with no key held, or the character runs off by itself.
-- **An existing game** often has the money as a loose number in many places. Look for all of them, let `shop.money` be the only one, and replace each `coins += 5` with `shop.earn(5)`. Old saves: read the old number once and give it to `createShop` as `{ money }`.
+- **An existing game** often has the money as a loose number in many places. Look for all of them, let `shop.money` be the only one, and replace each `coins += 5` with `shop.earn(5)`. Old saves: read the old number once and give it to `createShop` as `{ money }`. If it is a field of an object, one line catches them all: `Object.defineProperty(game, "money", { get: () => shop.money, set: (v) => shop.earn(v - shop.money) })`. Setting it lower then throws, which shows you the places that spend; for a new run use `shop.load()`.
+- **Its look:** change the colours in the second `.shop` line of the style. `all: unset` keeps the game's own rules for buttons away.
+- **Its state:** while the shop is open the game is neither running nor paused. Give it a state of its own, or a pause menu that opens by itself, or by the Start button of the gamepad, lies over the shop.
 - Show the effect in the game at once: the wider basket is wider in the first second of the next round.
 
 ## Step 5: prices that leave a choice
@@ -302,13 +322,14 @@ import { createShop, checkGoods } from "./shop.js";
 
 // Supplies (max: Infinity) can always be bought, so only the lasting things count here.
 // income: (visit) => money earned before this visit, visit from 1 | players: how many different tastes are tried
-export function choices(goods, income, { visits = 12, players = 200, random = Math.random } = {}) {
+// before: (shop, visit, random) => what the game does before it opens: shop.stock(...), using up what lasted one round, prices that follow the level
+export function choices(goods, income, { visits = 12, players = 200, random = Math.random, before = () => {} } = {}) {
   const rows = Array.from({ length: visits }, (_, i) => ({ visit: i + 1, income: income(i + 1), can: 0, bought: 0, left: 0, nothing: 0, all: 0, out: 0 }));
   const lasting = goods.filter((g) => g.max !== Infinity), judged = lasting.length ? lasting : goods;
   for (let p = 0; p < players; p++) {
     const shop = createShop(goods), thrift = random();                               // some spend at once, some save up for the dear things
     for (const r of rows) {
-      shop.earn(r.income); const open = judged.map((g) => shop.offer(g.id)).filter((o) => o.state !== "full" && o.state !== "locked"), can = open.filter((o) => o.state === "buy");
+      shop.earn(r.income); before(shop, r.visit, random); const open = judged.map((g) => shop.offer(g.id)).filter((o) => o.state !== "full" && o.state !== "locked" && o.state !== "away"), can = open.filter((o) => o.state === "buy");
       r.can += can.length / players; if (!open.length) r.out += 1 / players; else if (!can.length) r.nothing += 1 / players; if (open.length > 1 && can.length === open.length && open.reduce((a, o) => a + o.price, 0) <= shop.money) r.all += 1 / players;
       const wish = random() < thrift ? [...open].sort((a, b) => b.price - a.price)[0] : null;      // saving for this one
       if (!wish || wish.state === "buy") for (let i = 0; i < 50; i++) {
@@ -345,7 +366,8 @@ for (let p = 0; p < 1000; p++) {
       if (r.ok) { must(r.paid === o.price, `${g.id}: paid ${r.paid}, shown ${o.price}`); spent += r.paid; log.push(r); } else must(JSON.stringify(shop.save()) === before, `${g.id}: refused, but something changed`);
     } else if (what < 0.8) { const u = shop.undo(), l = log.pop(); must((u?.id ?? null) === (l?.id ?? null) && (u?.paid ?? 0) === (l?.paid ?? 0), "taken back something else than bought last"); spent -= u?.paid ?? 0; }
     else if (what < 0.9) { if (shop.use(g.id)) log = log.filter((l) => l.id !== g.id); }
-    else if (what < 0.95) { shop.close(); log = []; }
+    else if (what < 0.94) { shop.close(); log = []; }
+    else if (what < 0.96) { const some = Math.random() < 0.4 ? undefined : GOODS.filter(() => Math.random() < 0.5).map((g) => g.id); shop.stock(some); log = []; for (const g of GOODS) must((shop.offer(g.id).state === "away") === !(some?.includes(g.id) ?? true), `${g.id}: on sale or not, against the list`); }
     else { shop = createShop(GOODS, JSON.parse(JSON.stringify(shop.save()))); log = []; }  // page loaded again
     must(shop.money === earned - spent && shop.money >= 0, `money: ${shop.money} instead of ${earned - spent}`);
     for (const g of GOODS) must(shop.count(g.id) >= 0 && shop.count(g.id) <= (g.max ?? 1), `${g.id}: owns ${shop.count(g.id)}`);
@@ -364,7 +386,9 @@ visit  income  can buy  bought  left  buys nothing  buys all
 7      81      1.4      0.4     81    42 %          0 %
 ```
 
-- **`income` has to be measured, not guessed.** Play five rounds and write down what a middling round brings.
+- **`income` has to be measured, not guessed.** Play five rounds and write down what a middling round brings. If the rules run without a screen, let a program play sixty.
+- **`before`** repeats what the game does before opening: `before: (shop, visit, random) => { for (const g of goods) shop.use(g.id); level = visit; shop.stock(...); }`.
+- **If the money is also the goal** ("reach 1550 to go on"), "can buy everything" is no fault: whoever spends is farther from the goal. The question is then whether a thing brings in more than it costs, and that this test does not see.
 - **The first visit:** at least one thing can be bought, better two, but not all.
 - **"Buys nothing" twice in a row** is a visit for nothing. Make something cheaper, add supplies, or open the shop only every second round.
 - **"Can buy everything"**: nothing to decide. Raise the prices or add something dear that people save for.
@@ -382,7 +406,8 @@ The numbers show whether there is a choice, not whether it is a fun one. That is
 | Upgrade there, but no effect | The game has its own copy of the number | Read `shop.value(id)` |
 | Focus gone after buying | List built anew, or button really disabled | Change the row, `aria-disabled` |
 | List scrolls back to the top | The same | The same |
-| Rows jump when buying | The text gets longer | A fixed width for the button, short numbers with `show` |
+| Rows jump when buying | The text gets longer, or the arrow comes from another font | A fixed width for the button, short numbers with `show`, a fixed `line-height` |
+| Buttons stretched, text to the left | The game has rules for `dialog button` | `all: unset` as in step 4 |
 | Everybody buys the same | One thing is much better | `game-balance` |
 | Nobody buys | Nobody knows what it does | A number before and after, step 1 |
 
